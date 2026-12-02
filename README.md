@@ -4,15 +4,15 @@
 [![Python](https://img.shields.io/pypi/pyversions/mcp-seipro)](https://pypi.org/project/mcp-seipro/)
 [![License](https://img.shields.io/pypi/l/mcp-seipro)](https://pypi.org/project/mcp-seipro/)
 
-MCP Server do **[SEI Pro](https://sei-pro.github.io/sei-pro/)** para o SEI (Sistema Eletrônico de Informações) via API REST mod-wssei v2 + scraper do frontend web (modo híbrido).
+MCP Server do **[SEI Pro](https://seipro.app/)** para o SEI (Sistema Eletrônico de Informações) via API REST mod-wssei v2 + scraper do frontend web (modo híbrido).
 
-**116 tools** para gerenciar processos, documentos, tramitação, assinatura, blocos, marcadores, acompanhamento, credenciamento, modelos e mais em qualquer instância do SEI. Cobertura completa da API mod-wssei v2 oficial ([pengovbr/mod-wssei](https://github.com/pengovbr/mod-wssei)) **mais um scraper HTTP do frontend web** que dá ganhos de até **23×** em operações de listagem (`sei_listar_processos` cai de ~14 s para ~600 ms warm).
+**117 tools** para gerenciar processos, documentos, tramitação, assinatura, blocos, marcadores, acompanhamento, credenciamento, modelos e mais em qualquer instância do SEI. Cobertura completa da API mod-wssei v2 oficial ([pengovbr/mod-wssei](https://github.com/pengovbr/mod-wssei)) **mais um scraper HTTP do frontend web** que dá ganhos de até **23×** em operações de listagem (`sei_listar_processos` cai de ~14 s para ~600 ms warm).
 
 ## Instalação
 
 ### Opção 1: Claude Desktop (extensão com um clique)
 
-Baixe o arquivo [`seipro.mcpb`](https://github.com/sei-pro/mcp-seipro/releases/latest) e abra com duplo-clique. O Claude Desktop instala automaticamente e pede suas credenciais.
+Baixe o arquivo [`seipro.mcpb`](https://github.com/SEI-Pro/mcp-seipro/releases/latest/download/seipro.mcpb) e abra com duplo-clique. O Claude Desktop instala automaticamente e pede suas credenciais.
 
 ### Opção 2: PyPI (pip)
 
@@ -124,7 +124,7 @@ Com o MCP SEI Pro configurado, basta conversar com o Claude em linguagem natural
 - *"Quais processos da unidade GPF estão sem movimentação há mais de 30 dias?"*
 - *"Compare o conteúdo dos documentos 2843449 e 2843450"*
 
-## Tools disponíveis (116)
+## Tools disponíveis (117)
 
 ### Sistema e metadados (3)
 
@@ -330,7 +330,7 @@ Com o MCP SEI Pro configurado, basta conversar com o Claude em linguagem natural
 
 ## Compatibilidade com versões do SEI
 
-Todos os **116 endpoints funcionam desde o mod-wssei 2.0.0** (SEI 4.0.x), exceto estes:
+Todos os **117 endpoints funcionam desde o mod-wssei 2.0.0** (SEI 4.0.x), exceto estes:
 
 | Tool | Versão mínima |
 |------|---------------|
@@ -610,7 +610,7 @@ railway up
 
 ## Links
 
-- [SEI Pro](https://sei-pro.github.io/sei-pro/) — Extensão de navegador para o SEI
+- [SEI Pro](https://seipro.app/) — Extensão de navegador para o SEI
 - [PyPI](https://pypi.org/project/mcp-seipro/)
 - [Repositório](https://github.com/sei-pro/mcp-seipro)
 - [Railway](https://railway.com?referralCode=jJJ7Xz) — Plataforma de deploy na nuvem

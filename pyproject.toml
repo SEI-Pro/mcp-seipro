@@ -4,8 +4,8 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-seipro"
-version = "0.6.0"
-description = "MCP server for SEI (Sistema Eletronico de Informacoes) - 116 tools for mod-wssei v2 REST API"
+version = "0.7.0"
+description = "MCP server for SEI (Sistema Eletronico de Informacoes) - 117 tools for mod-wssei v2 REST API"
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
@@ -24,6 +24,12 @@ dependencies = [
     # AES-GCM dos tokens OAuth (modo HTTP) — auth.py
     "cryptography>=42",
 ]
+
+[project.urls]
+Homepage = "https://seipro.app/#mcp"
+Repository = "https://github.com/SEI-Pro/mcp-seipro"
+Issues = "https://github.com/SEI-Pro/mcp-seipro/issues"
+"Privacy Policy" = "https://github.com/SEI-Pro/mcp-seipro/blob/main/PRIVACY.md"
 
 [project.optional-dependencies]
 # Transporte via browser (SEI_TRANSPORT=browser) para contornar WAF/Cloudflare.
