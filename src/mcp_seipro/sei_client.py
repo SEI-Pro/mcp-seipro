@@ -63,6 +63,70 @@ class SEICredencialRecusada(Exception):
         self.repetida = repetida
 
 
+class SEILoginBarradoNoSip(Exception):
+    """O SEI não abriu a sessão: o wssei respondeu com redirecionamento à tela de login do SIP.
+
+    Caso medido (dez/2026, TJRR; também pengovbr/mod-wssei#89): com a 2FA
+    obrigatória no SIP, o `/autenticar` passa por `SipWS::autenticarCompleto`
+    (usuário e senha conferem) e, ao abrir a sessão, `LoginRN::loginInterno` →
+    `validar2FatoresObrigatorio` recusa. A sessão vira um 302 para
+    `/sip/login.php?...&msg=O sistema SEI requer o uso da autenticação em dois
+    fatores.`. O SipWS não recebe código de 2FA e o token do wssei refaz o login
+    a cada requisição: o MCP não tem como atender à exigência.
+
+    Não é senha errada (por isso NÃO herda de SEICredencialRecusada e não conta
+    no limite de recusas): a senha passou antes da recusa.
+    """
+
+    def __init__(self, mensagem_sip: str):
+        self.mensagem_sip = (mensagem_sip or "").strip()
+        self.exige_2fa = "dois fatores" in self.mensagem_sip.lower()
+        citado = f" Mensagem do SIP: “{self.mensagem_sip}”." if self.mensagem_sip else ""
+        if self.exige_2fa:
+            texto = (
+                "O SEI deste órgão exige autenticação em dois fatores (2FA) e não "
+                "abriu a sessão pela API. A senha não foi recusada." + citado + " "
+                "O módulo wssei, por onde o SEI Pro acessa o SEI, não tem como "
+                "receber o código de 2FA (pengovbr/mod-wssei#89, em aberto); "
+                "enquanto a exigência valer para este usuário, repetir o login não "
+                "muda o resultado. No SIP, o administrador do órgão pode pausar a "
+                "2FA de um usuário por prazo limitado."
+            )
+        else:
+            texto = (
+                "O SEI não abriu a sessão pela API: o wssei redirecionou para a "
+                "tela de login do SIP." + citado
+            )
+        super().__init__(texto)
+
+
+def _redirecionamento_ao_sip(resp: httpx.Response) -> Optional[str]:
+    """Se `resp` é um redirecionamento à tela de login do SIP, devolve o `msg` dele.
+
+    None = não é esse caso. "" = é, mas sem mensagem. A API do wssei não
+    redireciona em resposta normal; quem redireciona é a sessão do SEI ao ser
+    recusada pelo SIP (ver SEILoginBarradoNoSip).
+    """
+    from urllib.parse import unquote_to_bytes, urlsplit
+
+    if not resp.is_redirect:
+        return None
+    location = resp.headers.get("location", "")
+    partes = urlsplit(location)
+    if not partes.path.rstrip("/").endswith("login.php"):
+        return None
+    for par in partes.query.split("&"):
+        chave, _, valor = par.partition("=")
+        if chave != "msg":
+            continue
+        bruto = unquote_to_bytes(valor.replace("+", " "))
+        try:
+            return bruto.decode("utf-8")
+        except UnicodeDecodeError:
+            return bruto.decode("iso-8859-1")  # o SIP é ISO-8859-1
+    return ""
+
+
 class SEILoginSuspenso(SEICredencialRecusada):
     """Login NÃO tentado: o usuário atingiu o limite de recusas recentes.
 
@@ -480,8 +544,17 @@ class SEIClient:
                 # Sobreviveu à re-autenticação e não é desafio nem managed rule:
                 # é recusa de acesso do próprio SEI (ou 403 cru da borda).
                 self._raise_acesso_negado(resp)
+        # O wssei refaz o login a cada requisição: uma 2FA ligada depois da
+        # emissão do token aparece aqui, não no /autenticar.
+        self._raise_if_sessao_barrada(resp)
         self._raise_http_with_body(resp)  # inclui o corpo do wssei no erro
         return resp
+
+    @staticmethod
+    def _raise_if_sessao_barrada(resp: httpx.Response) -> None:
+        msg = _redirecionamento_ao_sip(resp)
+        if msg is not None:
+            raise SEILoginBarradoNoSip(msg)
 
     async def autenticar(self) -> str:
         """Autentica no SEI e obtém token. UMA requisição ao /autenticar, sem retry.
@@ -534,6 +607,7 @@ class SEIClient:
             # parou no desafio da borda, não chegou ao SEI)
             resp = await self._client.post(f"{self.base_url}/autenticar", data=data_login)
             await self._handle_cloudflare(resp)
+        self._raise_if_sessao_barrada(resp)
         if resp.status_code in (401, 403):
             self._raise_if_waf_block(resp)
             if self._veio_da_borda(resp):
@@ -2167,6 +2241,7 @@ class SEIClient:
             self._raise_if_waf_block(resp)
             if resp.status_code in (401, 403):
                 self._raise_acesso_negado(resp)
+        self._raise_if_sessao_barrada(resp)
         self._raise_http_with_body(resp)
         return resp
 

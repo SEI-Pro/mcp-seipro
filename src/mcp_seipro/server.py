@@ -472,6 +472,20 @@ def _classificar_erro(msg: str) -> dict:
                          "Use SEI_TRANSPORT=browser (Playwright), cookie "
                          "SEI_CF_CLEARANCE ou regra de bypass no WAF do órgão.",
         }
+    if "dois fatores" in m:
+        return {
+            "erro_origem": "sei_2fa",
+            "erro_acao": "O SEI do órgão exige autenticação em dois fatores e o "
+                         "wssei não tem como recebê-la. Não é senha nem "
+                         "permissão: repetir, trocar de unidade ou de transporte "
+                         "não resolve. Depende de configuração do órgão no SIP.",
+        }
+    if "tela de login do sip" in m:
+        return {
+            "erro_origem": "sei_sessao",
+            "erro_acao": "O SEI recusou abrir a sessão pela API; a mensagem do "
+                         "SIP diz o motivo. Repetir não muda o resultado.",
+        }
     if "autenticação/permissão" in m or "não autorizado" in m or "nao autorizado" in m:
         return {
             "erro_origem": "sei_acesso",

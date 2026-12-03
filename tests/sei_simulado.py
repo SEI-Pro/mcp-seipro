@@ -8,12 +8,17 @@ from __future__ import annotations
 
 import asyncio
 import itertools
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote
 
 import httpx
 
 URL = "https://sei.exemplo.gov.br/sei/modulos/wssei/controlador_ws.php/api/v2"
 SENHA_CERTA = "senha-certa"
+MSG_2FA = "O sistema SEI requer o uso da autenticação em dois fatores."
+LOCATION_2FA = (
+    "https://sei.exemplo.gov.br/sip/login.php?sigla_orgao_sistema=EX&sigla_sistema=SEI&msg="
+    + quote(MSG_2FA.encode("iso-8859-1"))
+)
 
 
 class SEISimulado:
@@ -25,6 +30,9 @@ class SEISimulado:
         self.fora_do_ar = False                # ConnectError em tudo
         self.borda_403 = False                 # 403 HTML com server: cloudflare
         self.autenticar_status: int | None = None  # força 401/403 JSON no /autenticar
+        # 2FA obrigatória no SIP: a sessão do SEI vira 302 para /sip/login.php
+        # (pengovbr/mod-wssei#89). O SIP manda a mensagem em ISO-8859-1.
+        self.exige_2fa = False
         self._seq = itertools.count(1)
         self.fechados = 0
 
@@ -47,6 +55,8 @@ class SEISimulado:
         if self.borda_403:
             return httpx.Response(403, headers={"server": "cloudflare", "cf-ray": "sim"},
                                   content=b"<html>error 1020</html>", request=request)
+        if self.exige_2fa and (caminho == "/autenticar" or request.headers.get("token")):
+            return httpx.Response(302, headers={"location": LOCATION_2FA}, request=request)
         if caminho == "/autenticar":
             if self.autenticar_status:
                 return httpx.Response(self.autenticar_status,

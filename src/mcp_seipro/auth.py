@@ -643,12 +643,19 @@ async def _conferir_senha(sei_creds: dict) -> tuple[int, str] | None:
 
     Senão, (status HTTP da página, mensagem para o formulário):
       400 — o SEI recusou o login;
+      403 — a senha passou, mas o SEI não abriu a sessão pela API (ex.: 2FA
+            obrigatória no SIP); não conta no limite de recusas;
       429 — o limite de recusas do usuário está estourado (nada foi ao SEI);
       503 — não deu para conferir agora (borda, rede, SEI fora do ar).
     Nenhum código de acesso é emitido em caso algum de falha.
     """
     from .limite_login import LIMITE, guarda_para
-    from .sei_client import SEIClient, SEICredencialRecusada, SEILoginSuspenso
+    from .sei_client import (
+        SEIClient,
+        SEICredencialRecusada,
+        SEILoginBarradoNoSip,
+        SEILoginSuspenso,
+    )
 
     guarda = guarda_para(sei_creds)
     cliente = None
@@ -664,6 +671,8 @@ async def _conferir_senha(sei_creds: dict) -> tuple[int, str] | None:
             "bloquear a conta, nenhuma tentativa será enviada ao SEI pelos próximos "
             f"~{minutos} min."
         )
+    except SEILoginBarradoNoSip as e:
+        return 403, str(e)
     except SEICredencialRecusada as e:
         restam = max(0, LIMITE.max_falhas - len(LIMITE._podar(guarda.chave)))
         aviso = (

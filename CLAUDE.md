@@ -180,6 +180,12 @@ Funciona com qualquer instância SEI que tenha o módulo mod-wssei v2 instalado.
 - Re-login em 401/403 (`_renovar_token_ou_negar`): token com menos de `SEI_RELOGIN_IDADE_MIN_S` (60 s) → acesso negado direto; mais velho → re-login uma vez, sob trava (chamadas concorrentes reaproveitam o token novo)
 - Cache e limite são **por processo**. Com N workers: até N logins por sessão e N × 3 recusas por janela. Hoje é um processo só (uvicorn sem `--workers`), e o estado OAuth em memória já supõe isso
 
+### 2FA obrigatória no SIP bloqueia a API (TJRR, dez/2026)
+- Com "Autenticação em 2 Fatores = Obrigatória" no sistema SEI (ou perfil com 2FA), o `/autenticar` responde **302 para `/sip/login.php?...&msg=O sistema SEI requer o uso da autenticação em dois fatores.`** A senha passa em `SipWS::autenticarCompleto`; a recusa vem ao abrir a sessão (`LoginRN::loginInterno` → `validar2FatoresObrigatorio`, core 5.0.0)
+- Sem saída no MCP: o SipWS não recebe código 2FA e o token do wssei refaz o login a cada requisição. Issue aberta: pengovbr/mod-wssei#89. Exceções do próprio SIP: login web com código, SSO com 2FA, ou **pausa de 2FA do usuário** (admin do SIP, prazo máximo `SIP_2_FATORES_TEMPO_DIAS_PAUSA_USUARIO`)
+- O MCP detecta o redirecionamento (`_redirecionamento_ao_sip` → `SEILoginBarradoNoSip`, `erro_origem: sei_2fa`): no `/login` vira 403 com a mensagem do SIP e **não conta** no limite de recusas. No browser-transport o `fetch()` seguiria o 302; `_build_response` devolve um 302 sintético quando `redirected` (nenhuma rota do wssei redireciona). Testes: `tests/test_login_2fa.py`
+- A interface SOAP nativa (`SeiWS`, 67 operações) não substitui: autentica o sistema cadastrado (sigla + identificação do serviço, IP/chave), não o usuário, e não tem assinatura, caixa do usuário, pesquisa, edição de seção nem conteúdo do documento (`consultarDocumento` dá metadados + `LinkAcesso`)
+
 ### Limitações conhecidas
 - **Cancelar/excluir DOCUMENTO não existe na API**: o mod-wssei (conferido no master, 3.x) não tem rota nem RN para isso — as únicas rotas "cancelar" são `/bloco/assinatura/{id}/disponibilizacao/cancelar` e `/processo/{protocolo}/cancelar/sobrestamento`. Uma minuta indesejada só sai pela interface web (ou pelo scraper, hoje inoperante por SSO). Não há como fechar esse ciclo de erro do agente sem mudança no módulo
 - Cancelar assinatura: a função `DocumentoRN::cancelarAssinaturaInternoControlado` existe no core SEI (linha 4026) mas NÃO está exposta na API REST

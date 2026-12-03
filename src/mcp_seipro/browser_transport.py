@@ -55,7 +55,7 @@ async ([url, method, headers, body]) => {
   }
   const hdrs = {};
   r.headers.forEach((v, k) => { hdrs[k] = v; });
-  return { status: r.status, headers: hdrs, b64: btoa(bin) };
+  return { status: r.status, headers: hdrs, b64: btoa(bin), redirected: r.redirected, url: r.url };
 }
 """
 
@@ -80,7 +80,7 @@ async ([url, method, headers, fields, fileField, fileName, fileB64, fileType]) =
   }
   const hdrs = {};
   r.headers.forEach((v, k) => { hdrs[k] = v; });
-  return { status: r.status, headers: hdrs, b64: btoa(bin) };
+  return { status: r.status, headers: hdrs, b64: btoa(bin), redirected: r.redirected, url: r.url };
 }
 """
 
@@ -287,6 +287,16 @@ class BrowserClient:
         if not isinstance(result, dict) or "status" not in result:
             err = result.get("networkError") if isinstance(result, dict) else str(result)
             raise httpx.TransportError(f"Browser fetch falhou: {err}")
+        if result.get("redirected"):
+            # O fetch() segue redirecionamentos e esconderia o 302 (o httpx não
+            # segue). Nenhuma rota do wssei redireciona: quem redireciona é a
+            # sessão do SEI recusada pelo SIP (2FA obrigatória, ver
+            # SEILoginBarradoNoSip). Devolve o 302 que o httpx teria visto.
+            return httpx.Response(
+                status_code=302,
+                headers={"location": result.get("url") or ""},
+                request=httpx.Request(method, url),
+            )
         content = base64.b64decode(result.get("b64", "")) if result.get("b64") else b""
         headers = result.get("headers", {}) or {}
         # O fetch() do browser JÁ descomprime o corpo (gzip/br/deflate) e o
