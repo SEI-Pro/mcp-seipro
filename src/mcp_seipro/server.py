@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 MAX_BINARY_SIZE = 10 * 1024 * 1024  # 10 MB
 
-# Detecta modo HTTP (Railway injeta PORT)
+# Detecta modo HTTP (PORT definido: Docker, VPS, PaaS)
 _http_mode = bool(os.environ.get("PORT"))
 _http_port = int(os.environ.get("PORT", 8000))
 

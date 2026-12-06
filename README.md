@@ -436,80 +436,45 @@ Hoje, no entanto, **os clientes Anthropic conectados via Streamable HTTP** (`mcp
 
 O fluxo "sem elicit" (atual): modelo recebe JSON estruturado de bloqueio → traduz os riscos ao usuário em texto → usuário digita autorização explícita → modelo passa `confirmar_acesso_restrito=true` na próxima chamada. Funciona bem com modelos grandes (Opus 4.7) e, com as docstrings + `instrucao_para_modelo` + `nao_e_erro_tecnico` introduzidos nas versões 0.3.5–0.3.7, também com modelos menores (Haiku 4.5).
 
-## Deploy remoto (Railway)
+## Instância própria na Hostinger (deploy remoto)
 
-O servidor pode rodar em modo HTTP para uso via Claude no celular, na web ou em qualquer cliente MCP remoto. Cada órgão faz seu próprio deploy — as credenciais do SEI são informadas pelo usuário na tela de login OAuth e nunca ficam armazenadas no servidor.
+O servidor pode rodar em modo HTTP para uso no Claude pelo celular, pela web ou em qualquer cliente MCP remoto. As credenciais do SEI são informadas por cada usuário na tela de login OAuth e nunca ficam gravadas no servidor.
 
-> A instância pública **`https://mcp.seipro.io/mcp`** é mantida pelo SEI Pro numa VPS própria, no Brasil (ver [`deploy/README.md`](deploy/README.md)). O guia abaixo é para quem quer hospedar uma instância própria no Railway.
+> A instância pública **`https://mcp.seipro.io/mcp`** é mantida pelo SEI Pro numa VPS própria, no Brasil, e já atende qualquer órgão com o mod-wssei. Hospede uma instância própria quando o órgão quiser o tráfego num servidor sob o seu controle.
 
-### O que é o Railway
+Recomendamos uma VPS da **[Hostinger](https://www.hostinger.com/br?REFERRALCODE=KTDFALECOTW5)**, que é onde roda a instância oficial. O repositório traz tudo pronto em [`deploy/vps/`](https://github.com/SEI-Pro/mcp-seipro/tree/main/deploy/vps): Docker Compose com o servidor e o [Caddy](https://caddyserver.com), que emite e renova o certificado HTTPS sozinho.
 
-O [Railway](https://railway.com?referralCode=jJJ7Xz) é uma plataforma de deploy na nuvem que facilita colocar aplicações no ar. Você faz push do código e o Railway cuida de build, domínio, SSL e escalabilidade.
+📘 **[Guia passo a passo: hospedar o MCP do SEI Pro na Hostinger](https://github.com/SEI-Pro/mcp-seipro/blob/main/deploy/vps/README.md)**, com explicação de cada comando, solução de problemas comuns e um **[prompt pronto para a sua IA conduzir a instalação](https://github.com/SEI-Pro/mcp-seipro/blob/main/deploy/vps/README.md#instalar-com-a-ajuda-de-uma-ia)**.
 
-### 1. Criar conta no Railway
+Resumo, para quem já tem familiaridade:
 
-1. Acesse [railway.com](https://railway.com?referralCode=jJJ7Xz) e clique em **Sign Up**
-2. Faça login com GitHub, GitLab ou e-mail
-3. Confirme seu e-mail
+1. Contrate uma VPS na [Hostinger](https://www.hostinger.com/br?REFERRALCODE=KTDFALECOTW5) (KVM 1 basta; sistema "Ubuntu com Docker") e aponte um registro DNS `A` (ex.: `mcp.seuorgao.gov.br`) para o IP dela.
+2. Na VPS, como root:
 
-### 2. Instalar o Railway CLI
+   ```bash
+   git clone https://github.com/SEI-Pro/mcp-seipro.git /opt/mcp-seipro
+   cd /opt/mcp-seipro/deploy/vps
+   cp exemplo.env .env
+   sed -i "s|^DOMINIO=.*|DOMINIO=mcp.seuorgao.gov.br|" .env
+   sed -i "s|^SEI_ALLOWED_HOSTS=.*|SEI_ALLOWED_HOSTS=sei.seuorgao.gov.br|" .env
+   sed -i "s|^JWT_SECRET=.*|JWT_SECRET=$(openssl rand -hex 32)|" .env
+   chmod 600 .env
+   docker compose up -d --build
+   ```
 
-**macOS (Homebrew):**
-```bash
-brew install railway
-```
+3. Confira: `curl -s -o /dev/null -w "%{http_code}\n" -X POST https://mcp.seuorgao.gov.br/mcp` deve responder `401` (no ar, com HTTPS, exigindo login).
+4. No Claude: **Configurações → Conectores → Adicionar conector personalizado** → `https://mcp.seuorgao.gov.br/mcp`, e faça login com a URL da API do SEI, usuário, senha e órgão.
 
-**npm (qualquer plataforma):**
-```bash
-npm install -g @railway/cli
-```
+Para atualizar: `cd /opt/mcp-seipro && git pull && cd deploy/vps && docker compose up -d --build`.
 
-**Verificar instalação:**
-```bash
-railway --version
-```
+O mesmo `deploy/vps/` funciona em qualquer servidor Linux com Docker e as portas 80/443 abertas.
 
-### 3. Autenticar no terminal
+### Variáveis do modo remoto
 
-```bash
-railway login
-```
+Obrigatórias (o `deploy/vps/` preenche as duas a partir do `.env`):
 
-Isso abre o navegador para você autorizar o CLI na sua conta Railway.
-
-### 4. Clonar o repositório
-
-```bash
-git clone https://github.com/sei-pro/mcp-seipro.git
-cd mcp-seipro
-```
-
-### 5. Criar o projeto no Railway
-
-```bash
-railway init -n mcp-seipro
-```
-
-Se você tiver mais de um workspace, adicione `--workspace "Nome do Workspace"`.
-
-### 6. Criar o serviço
-
-```bash
-railway add --service mcp-seipro
-```
-
-### 7. Configurar variáveis de ambiente
-
-O servidor precisa de duas variáveis obrigatórias:
-
-```bash
-railway variables set \
-  JWT_SECRET="$(openssl rand -base64 48)" \
-  BASE_URL="https://SEU-PROJETO.up.railway.app"
-```
-
-- **`JWT_SECRET`** — chave mestra dos tokens OAuth (gerada pelo comando acima). **Obrigatória, com no mínimo 32 bytes**: sem ela o servidor se recusa a subir. Trocá-la derruba todas as sessões.
-- **`BASE_URL`** — URL pública do seu servidor (será definida no passo 9)
+- **`JWT_SECRET`** — chave mestra dos tokens OAuth. **Mínimo de 32 bytes**: sem ela o servidor se recusa a subir. Trocá-la derruba todas as sessões.
+- **`BASE_URL`** — URL pública do servidor (ex.: `https://mcp.seuorgao.gov.br`).
 
 > **Nota:** as credenciais do SEI (URL, usuário, senha) **não** ficam gravadas no servidor. São informadas pelo usuário na tela de login OAuth e criptografadas (AES-256-GCM) dentro do token.
 
@@ -524,46 +489,6 @@ Variáveis de segurança recomendadas:
 
 No modo remoto, `arquivo_path` (upload a partir do disco do servidor) é desabilitado: use `arquivo_base64`.
 
-### 8. Gerar domínio público
-
-```bash
-railway domain
-```
-
-Isso gera uma URL como `https://mcp-seipro-production.up.railway.app`. Copie essa URL.
-
-Agora atualize a variável `BASE_URL` com a URL gerada:
-
-```bash
-railway variables set BASE_URL="https://mcp-seipro-production.up.railway.app"
-```
-
-### 9. Fazer o deploy
-
-```bash
-railway up
-```
-
-Aguarde o build finalizar (2-3 minutos na primeira vez). Ao terminar, verifique:
-
-```bash
-# Deve retornar HTTP 401 (protegido por OAuth)
-curl -s -o /dev/null -w "%{http_code}" -X POST https://SEU-PROJETO.up.railway.app/mcp
-```
-
-Se retornar `401`, o servidor está rodando com autenticação ativa.
-
-### 10. Conectar no Claude
-
-1. Acesse [claude.ai](https://claude.ai) → **Settings** → **Connectors**
-2. Clique em **Adicionar conector personalizado**
-3. Cole a URL do seu servidor: `https://SEU-PROJETO.up.railway.app/mcp`
-4. O Claude vai abrir a tela de login do SEI Pro
-5. Preencha a URL da API do SEI, usuário e senha do seu órgão
-6. Clique em **Conectar**
-
-Pronto! A configuração sincroniza automaticamente com o app mobile e a web.
-
 ### Como funciona
 
 O servidor detecta automaticamente o ambiente:
@@ -571,32 +496,9 @@ O servidor detecta automaticamente o ambiente:
 | Ambiente | Variável `PORT` | Transporte | Uso |
 |----------|-----------------|------------|-----|
 | Local | ausente | stdio | Claude Code / Claude Desktop |
-| Railway | presente (injetada) | Streamable HTTP + OAuth | Claude mobile / web / remoto |
+| Servidor (VPS, Docker) | presente | Streamable HTTP + OAuth | Claude mobile / web / remoto |
 
 No modo remoto, as credenciais do SEI são criptografadas (AES-256-GCM) dentro do token e não ficam gravadas no servidor. O `Dockerfile` inclui `tesseract-ocr` para OCR de PDFs escaneados.
-
-### Domínio customizado (opcional)
-
-```bash
-railway domain --custom mcp.seu-orgao.gov.br
-```
-
-Configure um registro CNAME no DNS do seu órgão apontando para o valor fornecido pelo Railway. O certificado SSL é provisionado automaticamente.
-
-Lembre-se de atualizar a variável `BASE_URL`:
-```bash
-railway variables set BASE_URL="https://mcp.seu-orgao.gov.br"
-railway up
-```
-
-### Atualizar o servidor
-
-Para atualizar com novas versões do mcp-seipro:
-
-```bash
-git pull
-railway up
-```
 
 ## Requisitos de sistema
 
@@ -613,7 +515,7 @@ railway up
 - [SEI Pro](https://seipro.app/) — Extensão de navegador para o SEI
 - [PyPI](https://pypi.org/project/mcp-seipro/)
 - [Repositório](https://github.com/sei-pro/mcp-seipro)
-- [Railway](https://railway.com?referralCode=jJJ7Xz) — Plataforma de deploy na nuvem
+- [Hostinger](https://www.hostinger.com/br?REFERRALCODE=KTDFALECOTW5) — VPS para hospedar uma instância própria
 
 ## Licença
 

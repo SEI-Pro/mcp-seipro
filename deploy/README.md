@@ -5,8 +5,8 @@ Produção em **https://mcp.seipro.io**, na VPS Hostinger KVM4 (`ssh hostinger-k
 
 **Não rode `railway up` para o projeto `mcp-seipro` do Railway** (conta Lab2Code): o serviço
 de lá virou o proxy de transição (`deploy/railway-proxy/`), e um upload do código o
-substituiria por um segundo servidor com outro `JWT_SECRET`. O guia de Railway do README da
-raiz é para quem quer hospedar uma instância própria.
+substituiria por um segundo servidor com outro `JWT_SECRET`. Quem quer hospedar uma instância
+própria usa `deploy/vps/` (guia em `deploy/vps/README.md`), não os arquivos desta pasta.
 
 ## Arranjo
 

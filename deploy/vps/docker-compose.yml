@@ -1,0 +1,66 @@
+# Instância própria do mcp-seipro numa VPS (Hostinger ou qualquer Linux com Docker).
+# Tutorial: deploy/vps/README.md
+#
+# Dois contêineres:
+#   app   — o servidor MCP em modo HTTP + OAuth (porta 8000, só na rede interna do Docker)
+#   caddy — a porta de entrada: recebe 80/443, emite e renova sozinho o certificado HTTPS
+#           (Let's Encrypt) para o DOMINIO e repassa as requisições para o app.
+#
+# Uso, de dentro desta pasta:
+#   cp exemplo.env .env      # e preencha (o tutorial mostra como)
+#   docker compose up -d --build
+#
+# Sem banco de dados: o estado OAuth (clientes e sessões) vai selado nos próprios tokens,
+# com chave derivada do JWT_SECRET. Trocar o JWT_SECRET desconecta todos os usuários.
+name: mcp-seipro
+
+services:
+  app:
+    build:
+      context: ../..
+      args:
+        # Chromium do Playwright: com SEI_TRANSPORT=auto (padrão) o servidor passa a usar
+        # um navegador de verdade quando o SEI está atrás do desafio da Cloudflare.
+        # Se o SEI do seu órgão não tem Cloudflare, false deixa a imagem ~450 MB menor.
+        INSTALL_BROWSER: "${INSTALL_BROWSER:-true}"
+    image: mcp-seipro-app:local
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      # PORT ligado = modo HTTP com OAuth (server.py).
+      PORT: "8000"
+      BASE_URL: "https://${DOMINIO:?defina DOMINIO no arquivo .env}"
+      # A porta 8000 não sai da rede interna e o Caddy substitui o X-Forwarded-For
+      # pelo IP real do cliente; confiar no cabeçalho é seguro e o log mostra quem chamou.
+      FORWARDED_ALLOW_IPS: "*"
+    expose: ["8000"]
+    # Pico medido em produção: ~900 MB com o Chromium aberto.
+    mem_limit: 1280m
+    shm_size: 256mb
+    healthcheck:
+      # GET / responde 200 sem login.
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/', timeout=5).status == 200 else 1)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    depends_on: [app]
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMINIO: "${DOMINIO:?defina DOMINIO no arquivo .env}"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificados emitidos: ficam no volume para não serem pedidos de novo a cada restart.
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  caddy_data:
+  caddy_config:

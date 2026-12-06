@@ -1,0 +1,11 @@
+# Porta de entrada do mcp-seipro. O Caddy emite e renova o certificado HTTPS do DOMINIO
+# sozinho (Let's Encrypt): basta o DNS do domínio apontar para o IP da VPS e as portas
+# 80 e 443 estarem abertas.
+{$DOMINIO} {
+	encode zstd gzip
+	reverse_proxy app:8000 {
+		# SUBSTITUI (não acrescenta) o X-Forwarded-For pelo IP real do cliente:
+		# o app confia nesse cabeçalho para registrar quem fez a chamada.
+		header_up X-Forwarded-For {remote_host}
+	}
+}

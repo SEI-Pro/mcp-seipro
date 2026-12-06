@@ -14,14 +14,14 @@ RUN pip install --no-cache-dir .
 
 # Transporte via browser (SEI_TRANSPORT=browser) para contornar WAF/Cloudflare.
 # Opcional: build com --build-arg INSTALL_BROWSER=true (incha ~450MB com Chromium).
-# No Railway: Settings → Build → Build Args → INSTALL_BROWSER=true
+# deploy/vps/docker-compose.yml liga por padrão (INSTALL_BROWSER no .env).
 ARG INSTALL_BROWSER=false
 RUN if [ "$INSTALL_BROWSER" = "true" ]; then \
         pip install --no-cache-dir ".[browser]" && \
         playwright install --with-deps chromium ; \
     fi
 
-# Railway injeta PORT como env var
+# PORT ligado = modo HTTP + OAuth (server.py); sem ele, stdio
 ENV PORT=8000
 EXPOSE 8000
 

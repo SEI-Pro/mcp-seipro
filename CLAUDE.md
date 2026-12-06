@@ -16,7 +16,7 @@ Funciona com qualquer instância SEI que tenha o módulo mod-wssei v2 instalado.
 
 - Roda na VPS Hostinger KVM4 desde 2026-10-24: pilha em `/srv/mcp-seipro`, publicação com `/srv/mcp-seipro/deploy/deploy.sh [commit]` como root, depois de `git pull` no clone `/home/pedro/mcp-seipro`. Arranjo completo em `deploy/README.md`.
 - **Nunca `railway up` no projeto `mcp-seipro` do Railway**: o serviço de lá é o proxy de transição (`deploy/railway-proxy/`), e o upload do código abriria um segundo servidor com outro `JWT_SECRET`.
-- `JWT_SECRET` (em `/srv/mcp-seipro/env/app.env`) sela tokens e clientes OAuth: trocá-lo desconecta todo mundo. O guia de Railway do README é para instâncias de terceiros.
+- `JWT_SECRET` (em `/srv/mcp-seipro/env/app.env`) sela tokens e clientes OAuth: trocá-lo desconecta todo mundo. Instâncias de terceiros: guia da Hostinger em `deploy/vps/README.md` (compose com Caddy, independente do `deploy/` da oficial).
 - DNS de `seipro.io` na Cloudflare (token em `~/.config/cloudflare/pedrohsoares.env` no Mac do Pedro).
 
 ## Arquivos principais
