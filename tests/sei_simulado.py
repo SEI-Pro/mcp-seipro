@@ -33,6 +33,9 @@ class SEISimulado:
         # 2FA obrigatória no SIP: a sessão do SEI vira 302 para /sip/login.php
         # (pengovbr/mod-wssei#89). O SIP manda a mensagem em ISO-8859-1.
         self.exige_2fa = False
+        # (status, Location) para o /autenticar: o endereço informado não é o que
+        # atende (SEI-MG, dez/2026: sei.mg.gov.br → 301 → www.sei.mg.gov.br)
+        self.redirecionar: tuple[int, str] | None = None
         self._seq = itertools.count(1)
         self.fechados = 0
 
@@ -57,6 +60,9 @@ class SEISimulado:
                                   content=b"<html>error 1020</html>", request=request)
         if self.exige_2fa and (caminho == "/autenticar" or request.headers.get("token")):
             return httpx.Response(302, headers={"location": LOCATION_2FA}, request=request)
+        if caminho == "/autenticar" and self.redirecionar:
+            status, location = self.redirecionar
+            return httpx.Response(status, headers={"location": location}, request=request)
         if caminho == "/autenticar":
             if self.autenticar_status:
                 return httpx.Response(self.autenticar_status,

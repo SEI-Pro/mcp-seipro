@@ -25,7 +25,9 @@ restart. Para derrubar todas as sessões de uma vez, troque JWT_SECRET.
 O POST /login confere a senha com UMA chamada ao /autenticar do SEI (sem retry)
 antes de emitir o código: recusa → formulário de novo (400); limite de recusas
 por usuário estourado → 429 sem tocar no SEI (limite_login.py); borda/rede/SEI
-fora → 503, sem código. Senha errada repetida bloqueia a conta no SEI.
+fora → 503, sem código; endereço do SEI que redireciona → 400 com o endereço
+novo no formulário (o login não segue redirecionamento). Senha errada repetida
+bloqueia a conta no SEI.
 
 Os clientes OAuth (registro dinâmico) também são selados: o client_id carrega
 os metadados do cliente criptografados, então o registro sobrevive a restart
@@ -53,6 +55,7 @@ import os
 import re
 import secrets
 import time
+from typing import NamedTuple
 import zlib
 from urllib.parse import urlparse
 
@@ -638,11 +641,20 @@ def _motivo_indisponivel(e: BaseException) -> str:
     return f"erro inesperado ({type(e).__name__})"
 
 
-async def _conferir_senha(sei_creds: dict) -> tuple[int, str] | None:
+class _FalhaConferencia(NamedTuple):
+    status: int
+    mensagem: str
+    # Endereço do SEI que o formulário volta preenchido no lugar do informado
+    # (o SEI redirecionou para o mesmo site em outro endereço). None = mantém.
+    sei_url: str | None = None
+
+
+async def _conferir_senha(sei_creds: dict) -> _FalhaConferencia | None:
     """Uma requisição ao /autenticar do SEI, sem retry. None = o SEI aceitou.
 
-    Senão, (status HTTP da página, mensagem para o formulário):
-      400 — o SEI recusou o login;
+    Senão, (status HTTP da página, mensagem para o formulário, URL sugerida):
+      400 — o SEI recusou o login, ou o endereço informado redireciona (não conta
+            no limite de recusas: a senha nem foi conferida);
       403 — a senha passou, mas o SEI não abriu a sessão pela API (ex.: 2FA
             obrigatória no SIP); não conta no limite de recusas;
       429 — o limite de recusas do usuário está estourado (nada foi ao SEI);
@@ -653,6 +665,7 @@ async def _conferir_senha(sei_creds: dict) -> tuple[int, str] | None:
     from .sei_client import (
         SEIClient,
         SEICredencialRecusada,
+        SEIEnderecoRedirecionado,
         SEILoginBarradoNoSip,
         SEILoginSuspenso,
     )
@@ -665,14 +678,23 @@ async def _conferir_senha(sei_creds: dict) -> tuple[int, str] | None:
         return None
     except SEILoginSuspenso as e:
         minutos = max(1, int(-(-e.segundos_restantes // 60)))
-        return 429, (
+        return _FalhaConferencia(429, (
             f"Login suspenso pelo SEI Pro: o SEI recusou {LIMITE.max_falhas} logins "
             f"deste usuário nos últimos {int(LIMITE.janela_s // 60)} min. Para não "
             "bloquear a conta, nenhuma tentativa será enviada ao SEI pelos próximos "
             f"~{minutos} min."
-        )
+        ))
+    except SEIEnderecoRedirecionado as e:
+        if e.sugestao and e.sugestao != sei_creds.get("sei_url"):
+            return _FalhaConferencia(400, (
+                f"O endereço do SEI informado redireciona (HTTP {e.status}) para "
+                f"{e.sugestao}, e o SEI Pro não segue redirecionamento no login. O "
+                "campo URL do SEI já foi trocado por esse endereço: confira, informe "
+                "a senha de novo e envie."
+            ), e.sugestao)
+        return _FalhaConferencia(400, str(e))
     except SEILoginBarradoNoSip as e:
-        return 403, str(e)
+        return _FalhaConferencia(403, str(e))
     except SEICredencialRecusada as e:
         restam = max(0, LIMITE.max_falhas - len(LIMITE._podar(guarda.chave)))
         aviso = (
@@ -680,17 +702,17 @@ async def _conferir_senha(sei_creds: dict) -> tuple[int, str] | None:
             f"{int(LIMITE.janela_s // 60)} min." if restam else
             f" Novas tentativas ficam suspensas por {int(LIMITE.janela_s // 60)} min."
         )
-        return 400, (
+        return _FalhaConferencia(400, (
             f"O SEI recusou o login: {e.mensagem_sei}. Senha errada repetida "
             "bloqueia a conta no SEI." + aviso
-        )
+        ))
     except Exception as e:  # noqa: BLE001
         # Nunca loga credenciais: só o tipo e o motivo (URL do SEI, status).
         logger.warning("Conferência de senha no /login falhou: %s: %s", type(e).__name__, e)
-        return 503, (
+        return _FalhaConferencia(503, (
             f"Não foi possível conferir a senha agora: {_motivo_indisponivel(e)}. "
             "Nenhum acesso foi liberado. Tente de novo em alguns minutos."
-        )
+        ))
     finally:
         if cliente is not None:
             try:
@@ -754,10 +776,10 @@ async def login_submit(request: Request):
     finally:
         pending.pop("conferindo", None)
     if falha:
-        status, msg = falha
         # Mantém o pending (pode corrigir e reenviar). A senha nunca volta ao
         # formulário: _render_login não tem campo para ela.
-        return _render_login(session_id, pending, msg, sei_creds, status=status)
+        valores = sei_creds if not falha.sei_url else {**sei_creds, "sei_url": falha.sei_url}
+        return _render_login(session_id, pending, falha.mensagem, valores, status=falha.status)
 
     _auth_codes.pop(f"pending:{session_id}", None)
     code = secrets.token_urlsafe(32)

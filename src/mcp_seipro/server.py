@@ -480,6 +480,13 @@ def _classificar_erro(msg: str) -> dict:
                          "permissão: repetir, trocar de unidade ou de transporte "
                          "não resolve. Depende de configuração do órgão no SIP.",
         }
+    if "endereço do sei informado redireciona" in m:
+        return {
+            "erro_origem": "sei_endereco",
+            "erro_acao": "O endereço do SEI configurado responde com redirecionamento. "
+                         "Não é senha nem permissão: troque SEI_URL (ou reconecte o "
+                         "MCP) pelo endereço indicado na mensagem.",
+        }
     if "tela de login do sip" in m:
         return {
             "erro_origem": "sei_sessao",

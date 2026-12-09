@@ -100,6 +100,70 @@ class SEILoginBarradoNoSip(Exception):
         super().__init__(texto)
 
 
+class SEIEnderecoRedirecionado(Exception):
+    """O /autenticar respondeu com redirecionamento: o endereço do SEI informado não é o que atende.
+
+    Caso medido (dez/2026, SEI-MG): `https://sei.mg.gov.br/...` responde 301 para
+    `https://www.sei.mg.gov.br/...`. O cliente NÃO segue o redirecionamento: a
+    senha iria a um host que não passou pela validação de URL (seguranca.py), e
+    301/302 ainda transformariam o POST em GET. Quem adota o endereço novo é o
+    usuário. Antes isto caía no genérico "HTTP 301 ... tente de novo em alguns
+    minutos", que levava a repetir o login e parecia erro do servidor do MCP.
+
+    `sugestao` é a URL base do wssei no destino, preenchida só quando o destino
+    é o mesmo site (mesmo host ou subdomínio de um do outro), em https, e
+    termina em /autenticar. Fora disso, None: o destino é mostrado, não proposto.
+    """
+
+    def __init__(self, status: int, destino: str, sugestao: Optional[str]):
+        self.status = status
+        self.destino = destino
+        self.sugestao = sugestao
+        if sugestao:
+            texto = (
+                f"O endereço do SEI informado redireciona (HTTP {status}) para outro "
+                "endereço, e o SEI Pro não segue redirecionamento no login. Use o "
+                f"endereço para onde o SEI aponta: {sugestao}"
+            )
+        else:
+            para = f" para {destino}" if destino else ""
+            texto = (
+                f"O endereço do SEI informado redireciona (HTTP {status}){para}, e o "
+                "SEI Pro não segue redirecionamento no login. Confira com a TI do "
+                "órgão o endereço do módulo wssei"
+            )
+        super().__init__(texto + ". Repetir com o mesmo endereço não muda o resultado.")
+
+
+def _mesmo_site(a: str, b: str) -> bool:
+    a, b = a.lower().rstrip("."), b.lower().rstrip(".")
+    return bool(a and b) and (a == b or a.endswith("." + b) or b.endswith("." + a))
+
+
+def _endereco_redirecionado(resp: httpx.Response) -> Optional[SEIEnderecoRedirecionado]:
+    """Se o /autenticar respondeu 3xx, a exceção que descreve para onde. None = não é 3xx."""
+    if not resp.is_redirect:
+        return None
+    location = resp.headers.get("location", "").strip()
+    if not location:
+        return SEIEnderecoRedirecionado(resp.status_code, "", None)
+    try:
+        destino = resp.request.url.join(location)
+    except Exception:  # noqa: BLE001 — Location malformado: mostra como veio
+        return SEIEnderecoRedirecionado(resp.status_code, location, None)
+    sugestao = None
+    caminho = destino.path.rstrip("/")
+    if (
+        destino.scheme == "https"
+        and caminho.endswith("/autenticar")
+        and _mesmo_site(destino.host, resp.request.url.host)
+    ):
+        sugestao = str(destino.copy_with(
+            path=caminho[: -len("/autenticar")], query=None, fragment=None,
+        ))
+    return SEIEnderecoRedirecionado(resp.status_code, str(destino), sugestao)
+
+
 def _redirecionamento_ao_sip(resp: httpx.Response) -> Optional[str]:
     """Se `resp` é um redirecionamento à tela de login do SIP, devolve o `msg` dele.
 
@@ -607,7 +671,10 @@ class SEIClient:
             # parou no desafio da borda, não chegou ao SEI)
             resp = await self._client.post(f"{self.base_url}/autenticar", data=data_login)
             await self._handle_cloudflare(resp)
-        self._raise_if_sessao_barrada(resp)
+        self._raise_if_sessao_barrada(resp)  # 302 ao SIP (2FA): antes do genérico abaixo
+        redirecionado = _endereco_redirecionado(resp)
+        if redirecionado is not None:
+            raise redirecionado
         if resp.status_code in (401, 403):
             self._raise_if_waf_block(resp)
             if self._veio_da_borda(resp):
