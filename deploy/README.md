@@ -36,7 +36,14 @@ pico em 30 dias foi 884 MB, daí o teto de 1280 MB e o `shm_size` de 256 MB.
 sudo -u pedro git -C /home/pedro/mcp-seipro pull --ff-only   # traz o commit novo
 /srv/mcp-seipro/deploy/deploy.sh [commit]                   # publica (padrão: HEAD do clone)
 /srv/mcp-seipro/deploy/compose.sh ps | logs app             # docker compose com o arquivo certo
+journalctl -t mcp-seipro --since "2 days ago"               # log do app, inclusive de contêineres anteriores
 ```
+
+O log do app vai para o journald do host (`logging: journald`, tag `mcp-seipro`), com a
+retenção do journal da VPS (1 GB, 7 dias). O `compose.sh logs app` mostra só o contêiner
+atual, e cada deploy recria o contêiner: para investigar algo anterior ao último deploy, use o
+`journalctl`. Falha de login no SEI aparece como `Conferência de senha no /login falhou`,
+com a URL do SEI e o motivo.
 
 O healthcheck usa `GET /`, que responde 200 sem login. O Caddy substitui o
 `X-Forwarded-For` e o uvicorn confia nele (`FORWARDED_ALLOW_IPS=*`; a porta só escuta em

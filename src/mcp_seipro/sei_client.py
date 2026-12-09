@@ -2,11 +2,14 @@
 
 import asyncio
 import base64
+import html as html_lib
 import json
 import logging
 import os
+import re
 import time
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -133,6 +136,69 @@ class SEIEnderecoRedirecionado(Exception):
                 "órgão o endereço do módulo wssei"
             )
         super().__init__(texto + ". Repetir com o mesmo endereço não muda o resultado.")
+
+
+class SEIRespostaNaoWssei(Exception):
+    """O /autenticar respondeu, mas não com JSON do wssei: o endereço não é a API do módulo.
+
+    Casos medidos (dez/2026): a URL da tela de login do SIP colada como URL do SEI
+    (`https://sei.al.gov.br/sip/login.php` → 200 com a página "Sistema de
+    Permissões" em ISO-8859-1, que fazia o `resp.json()` estourar com
+    UnicodeDecodeError e o /login mostrar "erro inesperado... tente de novo"); e o
+    caminho `/sei/modulos/wssei/` bloqueado no servidor do órgão (403 HTML de
+    "administrative rules"), que caía em SEICredencialRecusada e contava como
+    senha errada sem a senha ter sido conferida.
+
+    Não herda de SEICredencialRecusada: não conta no limite de recusas.
+    """
+
+    def __init__(self, status: int, url: str, content_type: str, titulo: str):
+        self.status = status
+        self.titulo = titulo
+        partes = urlsplit(url)
+        caminho = partes.path.lower()
+        tipo = (content_type.split(";")[0].strip() or "sem Content-Type")
+        oque = f"a página “{titulo}”" if titulo else f"conteúdo {tipo}"
+        texto = (
+            "O endereço do SEI informado não respondeu como a API do módulo wssei: "
+            f"devolveu {oque} (HTTP {status})."
+        )
+        if "login.php" in caminho:
+            texto += " Esse é o endereço de uma tela de login, não o da API."
+        elif status in (401, 403):
+            texto += (
+                " A senha não chegou a ser conferida pelo SEI. Se o endereço estiver "
+                "certo, quem respondeu foi outro componente do servidor do órgão "
+                "(por exemplo, uma regra que bloqueia o caminho do wssei): confira "
+                "com a TI do órgão."
+            )
+        if partes.hostname:
+            texto += (
+                " O endereço da API costuma ser "
+                f"https://{partes.hostname}/sei/modulos/wssei/controlador_ws.php/api/v2."
+            )
+        super().__init__(texto + " Repetir com o mesmo endereço não muda o resultado.")
+
+
+def _json_do_wssei(resp: httpx.Response) -> Optional[dict]:
+    """O corpo como dict JSON, ou None se não for JSON (HTML, texto, ISO-8859-1...)."""
+    try:
+        dados = json.loads(resp.content)
+    except ValueError:  # inclui UnicodeDecodeError (subclasse de ValueError)
+        return None
+    return dados if isinstance(dados, dict) else None
+
+
+def _titulo_html(resp: httpx.Response) -> str:
+    try:
+        texto = resp.text
+    except Exception:  # noqa: BLE001
+        texto = resp.content.decode("iso-8859-1", "replace")
+    m = re.search(r"<title[^>]*>(.*?)</title>", texto, re.I | re.S)
+    if not m:
+        return ""
+    titulo = " ".join(html_lib.unescape(m.group(1)).split())
+    return titulo[:80] + ("…" if len(titulo) > 80 else "")
 
 
 def _mesmo_site(a: str, b: str) -> bool:
@@ -679,15 +745,20 @@ class SEIClient:
             self._raise_if_waf_block(resp)
             if self._veio_da_borda(resp):
                 self._raise_acesso_negado(resp)  # → SEICloudflareBlocked
-            try:
-                mensagem = (resp.json() or {}).get("mensagem")
-            except ValueError:
-                mensagem = None
+        data = _json_do_wssei(resp)
+        if data is None and resp.status_code < 500:
+            # Página HTML (tela de login colada como URL, caminho bloqueado no
+            # servidor do órgão...): não foi o wssei que respondeu. 5xx sem JSON
+            # segue como indisponibilidade (raise_for_status abaixo).
+            raise SEIRespostaNaoWssei(
+                resp.status_code, str(resp.request.url),
+                resp.headers.get("content-type", ""), _titulo_html(resp),
+            )
+        if resp.status_code in (401, 403):
             raise SEICredencialRecusada(
-                mensagem or f"HTTP {resp.status_code} em /autenticar"
+                data.get("mensagem") or f"HTTP {resp.status_code} em /autenticar"
             )
         resp.raise_for_status()
-        data = resp.json()
         if not data.get("sucesso"):
             raise SEICredencialRecusada(data.get("mensagem"))
         payload = data["data"]

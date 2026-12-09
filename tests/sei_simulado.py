@@ -36,6 +36,10 @@ class SEISimulado:
         # (status, Location) para o /autenticar: o endereço informado não é o que
         # atende (SEI-MG, dez/2026: sei.mg.gov.br → 301 → www.sei.mg.gov.br)
         self.redirecionar: tuple[int, str] | None = None
+        # (status, corpo) de uma página HTML em ISO-8859-1 no /autenticar: o
+        # endereço não é a API do wssei (tela de login do SIP colada como URL;
+        # caminho do wssei bloqueado no servidor do órgão)
+        self.autenticar_html: tuple[int, bytes] | None = None
         self._seq = itertools.count(1)
         self.fechados = 0
 
@@ -60,6 +64,10 @@ class SEISimulado:
                                   content=b"<html>error 1020</html>", request=request)
         if self.exige_2fa and (caminho == "/autenticar" or request.headers.get("token")):
             return httpx.Response(302, headers={"location": LOCATION_2FA}, request=request)
+        if caminho == "/autenticar" and self.autenticar_html:
+            status, corpo = self.autenticar_html
+            return httpx.Response(status, content=corpo, request=request,
+                                  headers={"content-type": "text/html; charset=iso-8859-1"})
         if caminho == "/autenticar" and self.redirecionar:
             status, location = self.redirecionar
             return httpx.Response(status, headers={"location": location}, request=request)

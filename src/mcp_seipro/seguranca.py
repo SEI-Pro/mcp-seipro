@@ -98,6 +98,56 @@ def _checar_forma(url: str) -> tuple[str | None, str]:
     return None, host
 
 
+_URL_API_TIPICA = "/sei/modulos/wssei/controlador_ws.php/api/v2"
+
+
+def erro_formato_url_wssei(url: str) -> tuple[str, str | None] | None:
+    """Endereço que com certeza não é a API do wssei → (mensagem, URL sugerida ou None).
+
+    A sugestão só vem quando a correção é certa (tirar /autenticar, pôr /api/v2);
+    o caminho típico é palpite (o host da API pode ser outro: sip.unir.br ×
+    sei.unir.br) e vai só no texto.
+
+    Roda no /login ANTES de a senha sair daqui: com esses endereços o
+    /autenticar iria para uma página qualquer do órgão. Casos vistos no log de
+    produção (dez/2026): tela de login do SIP, controlador_externo.php,
+    `.../api/v2/autenticar` (virava /autenticar/autenticar), `api/v2;siglaorgao:...`,
+    link em markdown colado com espaço. Não exige o caminho padrão: há órgão
+    atrás de gateway com outro caminho (e `?apikey=` na query), por isso só
+    recusa o que é inequívoco.
+    """
+    partes = urlparse(url)
+    host = partes.hostname or ""
+    caminho = partes.path
+    baixo = caminho.lower().rstrip("/")
+    tipica = f"https://{host}{_URL_API_TIPICA}" if host else None
+    dica = f" O endereço da API costuma ser {tipica}." if tipica else ""
+
+    if any(c.isspace() for c in url) or "%20" in caminho:
+        return ("O endereço do SEI tem espaço no meio: parece ter texto colado junto. "
+                "Use só o endereço da API." + dica, None)
+    if ";" in caminho:
+        return ("O endereço do SEI tem “;” no caminho: parece ter texto colado junto "
+                "(sigla do órgão, contexto...). Use só o endereço da API." + dica, None)
+    if baixo.endswith("/autenticar"):
+        base = url.split("?", 1)[0].rstrip("/")[: -len("/autenticar")]
+        return ("O endereço do SEI termina em /autenticar, que o SEI Pro acrescenta "
+                f"sozinho. Use sem esse final: {base}", base)
+    if baixo.endswith("/controlador_ws.php"):
+        base = url.split("?", 1)[0].rstrip("/") + "/api/v2"
+        return (f"Falta /api/v2 no fim do endereço do SEI: {base}", base)
+    if baixo.endswith(".php"):
+        pagina = baixo.rsplit("/", 1)[-1]
+        return (f"O endereço do SEI aponta para uma página ({pagina}), não para a API "
+                "do módulo wssei." + dica, None)
+    # Raiz só quando o host é o do site (sei.*, sip.*): API publicada na raiz de
+    # um host próprio, atrás de proxy, continua aceita.
+    if baixo in ("/sei", "/sip") or (baixo == "" and host.split(".")[0] in ("sei", "sip")):
+        return ("Esse é o endereço do site do SEI, não o da API do módulo wssei."
+                + dica, None)
+    return None
+
+
 def validar_url_sei_sem_rede(url: str) -> str | None:
     """Esquema + allowlist. Barato; usado a cada criação de cliente."""
     erro, _ = _checar_forma(url)

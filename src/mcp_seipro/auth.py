@@ -76,7 +76,7 @@ from mcp.server.auth.provider import (
 )
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 
-from .seguranca import validar_url_sei
+from .seguranca import erro_formato_url_wssei, validar_url_sei
 
 logger = logging.getLogger(__name__)
 
@@ -653,8 +653,9 @@ async def _conferir_senha(sei_creds: dict) -> _FalhaConferencia | None:
     """Uma requisição ao /autenticar do SEI, sem retry. None = o SEI aceitou.
 
     Senão, (status HTTP da página, mensagem para o formulário, URL sugerida):
-      400 — o SEI recusou o login, ou o endereço informado redireciona (não conta
-            no limite de recusas: a senha nem foi conferida);
+      400 — o SEI recusou o login; ou o endereço informado redireciona ou não
+            responde como a API do wssei (esses dois não contam no limite de
+            recusas: a senha nem foi conferida);
       403 — a senha passou, mas o SEI não abriu a sessão pela API (ex.: 2FA
             obrigatória no SIP); não conta no limite de recusas;
       429 — o limite de recusas do usuário está estourado (nada foi ao SEI);
@@ -668,6 +669,7 @@ async def _conferir_senha(sei_creds: dict) -> _FalhaConferencia | None:
         SEIEnderecoRedirecionado,
         SEILoginBarradoNoSip,
         SEILoginSuspenso,
+        SEIRespostaNaoWssei,
     )
 
     guarda = guarda_para(sei_creds)
@@ -692,6 +694,8 @@ async def _conferir_senha(sei_creds: dict) -> _FalhaConferencia | None:
                 "campo URL do SEI já foi trocado por esse endereço: confira, informe "
                 "a senha de novo e envie."
             ), e.sugestao)
+        return _FalhaConferencia(400, str(e))
+    except SEIRespostaNaoWssei as e:
         return _FalhaConferencia(400, str(e))
     except SEILoginBarradoNoSip as e:
         return _FalhaConferencia(403, str(e))
@@ -759,6 +763,14 @@ async def login_submit(request: Request):
         "sei_orgao": str(form.get("sei_orgao", "0")).strip() or "0",
         "sei_verify_ssl": verify_ssl,
     }
+
+    # Endereço que com certeza não é a API do wssei: recusa ANTES de a senha
+    # sair daqui. Correção inequívoca (tirar /autenticar...) volta no campo.
+    formato = erro_formato_url_wssei(sei_creds["sei_url"])
+    if formato:
+        msg, sugerida = formato
+        valores = {**sei_creds, "sei_url": sugerida} if sugerida else sei_creds
+        return _render_login(session_id, pending, msg, valores, status=400)
 
     erro = await validar_url_sei(sei_creds["sei_url"])
     if erro:

@@ -25,6 +25,17 @@ services:
       # O Caddy SUBSTITUI o X-Forwarded-For pelo IP real; a porta só escuta em
       # 127.0.0.1, então confiar no cabeçalho é seguro e o log mostra o cliente.
       FORWARDED_ALLOW_IPS: "*"
+      # O log do Rich quebra cada mensagem em 80 colunas fora de um terminal, e o
+      # grep perde URL e motivo do erro. Largo, cada mensagem cabe numa linha.
+      COLUMNS: "320"
+    # Log no journald do host: o json-file morre com o contêiner, e cada deploy
+    # recria o contêiner (o histórico de 6 dias sumiu no deploy de 09/12/2026).
+    # Retenção é a do journal da VPS (1 GB, 7 dias). Histórico de todos os
+    # contêineres: journalctl -t mcp-seipro --since "2 days ago"
+    logging:
+      driver: journald
+      options:
+        tag: mcp-seipro
     ports: ["127.0.0.1:8140:8000"]
     healthcheck:
       # GET / responde 200 sem login.
