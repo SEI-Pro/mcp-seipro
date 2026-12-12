@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from mcp_seipro.sei_client import SEIClient, SEIAcessoNegado, SEICloudflareBlocked
 from mcp_seipro.sei_web_client import SEIWebClient
 from mcp_seipro.shaping import shape_processo_resumido
+from mcp_seipro.pesquisa import normalizar_item_bruto, resumir_item
 from mcp_seipro.saidas import (
     ConsultaProcesso, LeituraDocumento, ListaDocumentos, ListaProcessos,
 )
@@ -519,6 +520,35 @@ def _falhar(msg: str, **extra) -> NoReturn:
     raise ToolError(json.dumps(
         {"error": msg, **_classificar_erro(msg), **extra}, ensure_ascii=False,
     ))
+
+
+def _avisos_pesquisa(resultado: dict) -> list[str]:
+    """Avisos de transparência da pesquisa por usuário gerador.
+
+    O agente precisa saber quando o filtro foi aplicado no cliente (mais
+    tráfego até o SEI) e quando a varredura atingiu o teto — as duas coisas
+    mudam como interpretar `total_itens`.
+    """
+    filtro = resultado.get("filtro_usuarios_geradores") or {}
+    fonte = filtro.get("fonte") or resultado.get("fonte")
+    consultas = filtro.get("consultas") or resultado.get("consultas")
+    truncado = filtro.get("truncado") or resultado.get("truncado") \
+        or resultado.get("total_itens_parcial") or resultado.get("total_parcial")
+    avisos: list[str] = []
+    if fonte == "cliente":
+        avisos.append(
+            "O filtro por usuário gerador foi aplicado no MCP porque o "
+            "mod-wssei desta instância não tem a rota de filtro; a pesquisa "
+            f"foi varrida em {consultas or 0} página(s) de 1.000 itens."
+        )
+    if truncado:
+        avisos.append(
+            "A varredura atingiu o teto de páginas: o total é parcial. "
+            "Reduza o período ou aplique o patch de filtro do mod-wssei "
+            "(patches/mod-wssei-pesquisar-usuario-gerador.patch ou "
+            "patches/mod-wssei-pesquisar-usuario-gerador-2.2.1.patch)."
+        )
+    return avisos
 
 
 # ---------------------------------------------------------------------------
@@ -2132,11 +2162,18 @@ async def sei_pesquisar_processos(
     id_unidade_geradora: str = "",
     id_assunto: str = "",
     grupo: str = "",
+    usuarios_geradores: str = "",
+    apenas_contar: bool = False,
+    resumido: bool = True,
     limit: int = 50,
     pagina: int = 0,
     ctx: Context = None,
 ) -> str:
-    """Pesquisa processos no SEI por texto, descrição, datas, unidade ou assunto.
+    """Pesquisa processos e documentos no índice do SEI (Solr).
+
+    O wssei devolve uma linha por documento; quando a linha é de um processo
+    sem documento, os campos de documento vêm nulos. Use resumido=false para
+    receber o item bruto da wssei (com o campo `documento` normalizado).
 
     Use palavras_chave para busca geral ou busca_rapida para busca simplificada.
     Datas no formato DD/MM/AAAA.
@@ -2147,12 +2184,35 @@ async def sei_pesquisar_processos(
     - id_unidade_geradora: id da unidade que gerou o processo (use sei_listar_unidades)
     - id_assunto: id do assunto (use sei_pesquisar_assuntos para obter o id)
     - grupo: id do grupo de acompanhamento (use sei_listar_grupos_acompanhamento)
+    - usuarios_geradores: até 3, separados por vírgula; aceita sigla
+      (ex.: f3012351), nome completo ou id. O wssei oficial não tem esse filtro:
+      com o patch do mod-wssei ele roda no servidor; sem o patch, o MCP varre o
+      período e filtra no cliente (mais tráfego, com teto e aviso de truncamento)
+    - apenas_contar: devolve só os totais por usuário, sem os itens
 
-    Paginação: pagina=0 é a primeira página, pagina=1 a segunda, etc.
+    Paginação: pagina=0 é a primeira página, pagina=1 a segunda, etc. O `start`
+    do wssei é offset no Solr; o cliente calcula pagina * limit. O limit máximo
+    é 1000 (acima disso a resposta do wssei passa de vários MB e pode dar 504).
     """
     try:
+        usuarios = [u.strip() for u in usuarios_geradores.split(",") if u.strip()]
+        if len(usuarios) > 3:
+            return _error(
+                "Informe no máximo 3 usuários geradores (como os 3 campos da "
+                "tela web do SEI)."
+            )
+        if limit > 1000:
+            return _error(
+                "limit máximo é 1000: acima disso o wssei monta uma resposta "
+                "de vários MB e pode estourar em 504. Use a paginação "
+                "(pagina=0, 1, 2...) com limit de até 1000."
+            )
         client = _get_client(ctx)
-        result = await client.pesquisar_processos(
+        result = await client.pesquisar_processos_filtrado_usuarios(
+            usuarios=usuarios,
+            pagina=pagina,
+            limit=limit,
+            apenas_contar=apenas_contar,
             palavras_chave=palavras_chave,
             descricao=descricao,
             busca_rapida=busca_rapida,
@@ -2162,9 +2222,21 @@ async def sei_pesquisar_processos(
             id_unidade_geradora=id_unidade_geradora,
             id_assunto=id_assunto,
             grupo=grupo,
-            limit=limit,
-            start=pagina,
         )
+        if apenas_contar:
+            avisos = _avisos_pesquisa(result)
+            if avisos:
+                result["avisos"] = avisos
+            return _json(result)
+
+        itens = result.pop("processos", []) or []
+        if resumido:
+            result["processos"] = [resumir_item(i) for i in itens]
+        else:
+            result["processos"] = [normalizar_item_bruto(i) for i in itens]
+        avisos = _avisos_pesquisa(result)
+        if avisos:
+            result["avisos"] = avisos
         return _json(result)
     except Exception as e:
         return _error(str(e))
@@ -4774,7 +4846,7 @@ _TITULOS_TOOLS = {
     "sei_editar_secao": "Editar seções do documento",
     "sei_listar_processos": "Listar processos da unidade",
     "sei_resumo_processos": "Resumo dos processos da unidade",
-    "sei_pesquisar_processos": "Pesquisar processos",
+    "sei_pesquisar_processos": "Pesquisar processos e documentos",
     "sei_pesquisar_hipoteses_legais": "Pesquisar hipóteses legais",
     "sei_pesquisar_tipos_processo": "Pesquisar tipos de processo",
     "sei_alterar_processo": "Alterar processo",

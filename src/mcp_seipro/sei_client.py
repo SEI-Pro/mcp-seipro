@@ -13,7 +13,15 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from mcp_seipro.pesquisa import casa_usuario, documento_do_item, normalizar_texto
+
 logger = logging.getLogger(__name__)
+
+# Filtro por usuário gerador sem o patch no módulo: varre a pesquisa em páginas
+# de 1.000 e filtra no MCP. O teto evita baixar um órgão inteiro por acidente;
+# quando ele é atingido, a resposta sai com truncado=true (nunca em silêncio).
+_TAMANHO_PAGINA_FILTRO_CLIENTE = 1000
+_MAX_CONSULTAS_FILTRO_CLIENTE = 50
 
 
 class SEICloudflareBlocked(Exception):
@@ -1230,7 +1238,9 @@ class SEIClient:
         """
         params: dict = {"limit": limit, "start": start}
         if filtro:
-            params["filter"] = filtro
+            # A rota do wssei lê `palavrachave`; `filter` era ignorado (o
+            # endpoint devolvia os primeiros 50 usuários do órgão).
+            params["palavrachave"] = filtro
         if id_orgao:
             params["orgao"] = id_orgao
         resp = await self._request("GET", "/usuario/pesquisar", params=params)
@@ -1393,12 +1403,19 @@ class SEIClient:
         id_assunto: str = "",
         grupo: str = "",
         limit: int = 50,
-        start: int = 0,
+        pagina: int = 0,
+        ids_usuarios_geradores: list[str] | None = None,
     ) -> dict:
-        """Pesquisa processos via busca textual (Solr).
-        Retorna: {data: [...], total: N}
+        """Pesquisa processos/documentos via Solr.
+
+        O wssei repassa `start` direto ao Solr, onde ele é OFFSET, não número
+        de página. Aqui `pagina` é página (0, 1, 2...) e o offset é calculado:
+        mandar a página crua fazia pagina=1 repetir a página 0 deslocada em
+        uma linha (relato TJRR, dez/2026).
         """
-        params: dict = {"limit": limit, "start": start}
+        limit = max(1, int(limit))
+        pagina = max(0, int(pagina))
+        params: dict = {"limit": limit, "start": pagina * limit}
         if palavras_chave:
             params["palavrasChave"] = palavras_chave
         if descricao:
@@ -1417,11 +1434,246 @@ class SEIClient:
             params["idAssunto"] = id_assunto
         if grupo:
             params["grupo"] = grupo
+        if ids_usuarios_geradores:
+            # O patch do mod-wssei lê até 3 ids, como os 3 campos da tela web.
+            # Normaliza para inteiro: "0123" não passa no FILTER_VALIDATE_INT
+            # do módulo e faria o filtro ser ignorado em silêncio.
+            for i, uid in enumerate(ids_usuarios_geradores[:3], 1):
+                if uid is None or str(uid).strip() == "":
+                    continue
+                try:
+                    uid_int = int(str(uid).strip())
+                except (TypeError, ValueError):
+                    raise ValueError(
+                        f"id de usuário gerador inválido: {uid!r} — informe o "
+                        "id numérico (veja sei_pesquisar_usuarios)."
+                    ) from None
+                params[f"idUsuarioGerador{i}"] = str(uid_int)
         resp = await self._request("GET", "/processo/pesquisar", params=params)
         data = resp.json()
         if not data.get("sucesso"):
-            raise Exception(f"Erro ao pesquisar processos: {data.get('mensagem')}")
-        return self._paginated(data, "processos", data.get("data", []), start, limit)
+            raise Exception(self._mensagem_erro_pesquisa(data, resp))
+        itens = data.get("data", []) or []
+        result = self._paginated(data, "processos", itens, pagina, limit)
+        if data.get("total") not in (None, ""):
+            result["tem_proxima"] = pagina * limit + len(itens) < result["total_itens"]
+        return result
+
+    @staticmethod
+    def _mensagem_erro_pesquisa(data: dict, resp: httpx.Response) -> str:
+        """Mensagem útil mesmo quando o wssei devolve `{"error": ""}`."""
+        motivo = data.get("mensagem") or data.get("error")
+        if isinstance(motivo, str):
+            motivo = motivo.strip()
+        if not motivo:
+            motivo = "o wssei não informou o motivo"
+        return f"Erro ao pesquisar processos (HTTP {resp.status_code}): {motivo}"
+
+    async def suporta_filtro_usuario_gerador(self) -> bool:
+        """Detecta se o módulo tem o patch de filtro por usuário gerador.
+
+        Sonda não destrutiva: id -1 não existe (ids são positivos). Num módulo
+        com o patch a consulta casa zero registros; sem o patch o parâmetro é
+        ignorado e `total` é o acervo acessível. A resposta é cacheada por 1 h.
+        """
+        cached = self._cache_get("suporta_filtro_usuario_gerador")
+        if cached is not None:
+            return cached
+        resp = await self._request(
+            "GET", "/processo/pesquisar",
+            params={"limit": 1, "start": 0, "idUsuarioGerador1": "-1"},
+        )
+        data = resp.json()
+        if not data.get("sucesso"):
+            raise Exception(self._mensagem_erro_pesquisa(data, resp))
+        try:
+            suporta = int(data.get("total")) == 0
+        except (TypeError, ValueError):
+            suporta = False
+        self._cache_set("suporta_filtro_usuario_gerador", suporta)
+        return suporta
+
+    @staticmethod
+    def _sigla_bruta(usuario: dict) -> str:
+        """`/usuario/pesquisar` devolve a sigla como 'Nome (sigla)'."""
+        sigla = str(usuario.get("sigla") or "").strip()
+        if sigla.endswith(")") and "(" in sigla:
+            return sigla.rsplit("(", 1)[1][:-1].strip()
+        return sigla
+
+    async def resolver_usuarios_geradores(self, valores: list[str]) -> list[tuple[str, str]]:
+        """Converte sigla/nome/id em (id, rótulo), para o filtro no servidor.
+
+        Nome e sigla são comparados exatamente (sem caixa/acentos). Se houver
+        mais de um usuário com o mesmo nome, exige o id — melhor erro do que
+        filtrar pelo usuário errado.
+        """
+        resolvidos: dict[str, str] = {}
+        for valor in valores:
+            token = str(valor).strip()
+            if not token or token in resolvidos:
+                continue
+            if token.isdigit():
+                resolvidos[str(int(token))] = token
+                continue
+            r = await self.pesquisar_usuarios(filtro=token, limit=50)
+            alvo = normalizar_texto(token)
+            candidatos: list[tuple[str, str]] = []
+            for usuario in r.get("usuarios", []):
+                uid = str(usuario.get("id_usuario") or "").strip()
+                if not uid:
+                    continue
+                sigla = self._sigla_bruta(usuario)
+                campos = {
+                    normalizar_texto(uid),
+                    normalizar_texto(sigla),
+                    normalizar_texto(usuario.get("sigla")),
+                    normalizar_texto(usuario.get("nome")),
+                }
+                if alvo in campos:
+                    candidatos.append((uid, sigla or token))
+            ids = {uid for uid, _ in candidatos}
+            if len(ids) == 1:
+                resolvidos[candidatos[0][0]] = candidatos[0][1]
+            elif len(ids) > 1:
+                nomes = "; ".join(f"{uid} ({sigla})" for uid, sigla in candidatos)
+                raise ValueError(
+                    f"Usuário gerador '{token}' é ambíguo ({nomes}); informe o id."
+                )
+            else:
+                raise ValueError(
+                    f"Usuário gerador '{token}' não encontrado em /usuario/pesquisar. "
+                    "Informe a sigla exata ou o id (veja sei_pesquisar_usuarios)."
+                )
+        return list(resolvidos.items())
+
+    async def pesquisar_processos_filtrado_usuarios(
+        self,
+        *,
+        usuarios: list[str],
+        pagina: int = 0,
+        limit: int = 50,
+        apenas_contar: bool = False,
+        **filtros,
+    ) -> dict:
+        """Pesquisa com filtro por usuário gerador, no servidor ou no cliente.
+
+        Com o patch no mod-wssei, o filtro vai na consulta Solr (rápido e com
+        total exato). Sem o patch, o MCP varre o período em páginas de 1.000 e
+        filtra pelo id/sigla/nome — o tráfego até o SEI continua, mas o cliente
+        recebe só o necessário; a varredura tem teto e nunca trunca em silêncio.
+        """
+        usuarios = list(dict.fromkeys(
+            str(u).strip() for u in usuarios if str(u).strip()
+        ))
+        if not usuarios:
+            if apenas_contar:
+                r = await self.pesquisar_processos(limit=1, pagina=0, **filtros)
+                return {
+                    "total": r["total_itens"], "fonte": "servidor",
+                    "consultas": 1, "truncado": False,
+                }
+            return await self.pesquisar_processos(
+                limit=limit, pagina=pagina, **filtros
+            )
+
+        if await self.suporta_filtro_usuario_gerador():
+            resolvidos = await self.resolver_usuarios_geradores(usuarios)
+            ids = [uid for uid, _ in resolvidos]
+            if apenas_contar:
+                totais = []
+                for uid, rotulo in resolvidos:
+                    r = await self.pesquisar_processos(
+                        limit=1, pagina=0, ids_usuarios_geradores=[uid], **filtros
+                    )
+                    totais.append({"usuario": rotulo, "id_usuario": uid,
+                                   "quantidade": r["total_itens"]})
+                return {
+                    "totais": totais,
+                    "total": sum(t["quantidade"] for t in totais),
+                    "fonte": "servidor",
+                    "consultas": len(resolvidos),
+                    "truncado": False,
+                }
+            r = await self.pesquisar_processos(
+                limit=limit, pagina=pagina, ids_usuarios_geradores=ids, **filtros
+            )
+            r["filtro_usuarios_geradores"] = {
+                "informado": usuarios, "ids": ids, "fonte": "servidor",
+                "consultas": 1, "truncado": False,
+            }
+            return r
+
+        return await self._pesquisar_filtro_cliente(
+            usuarios=usuarios, pagina=pagina, limit=limit,
+            apenas_contar=apenas_contar, filtros=filtros,
+        )
+
+    async def _pesquisar_filtro_cliente(
+        self, *, usuarios: list[str], pagina: int, limit: int,
+        apenas_contar: bool, filtros: dict,
+    ) -> dict:
+        """Varre a pesquisa em páginas e filtra por usuário no MCP."""
+        tam = _TAMANHO_PAGINA_FILTRO_CLIENTE
+        itens: list[dict] = []
+        vistos: set[tuple] = set()
+        consultas = 0
+        total_bruto = None
+        esgotado = False
+        while consultas < _MAX_CONSULTAS_FILTRO_CLIENTE:
+            r = await self.pesquisar_processos(limit=tam, pagina=consultas, **filtros)
+            consultas += 1
+            lote = r.get("processos", []) or []
+            total_bruto = r.get("total_itens")
+            novos = 0
+            for item in lote:
+                doc = documento_do_item(item) or {}
+                chave = (item.get("idProcedimento"), doc.get("idDocumento"),
+                         item.get("dataGeracao"), item.get("idUsuarioGerador"))
+                if chave not in vistos:
+                    vistos.add(chave)
+                    itens.append(item)
+                    novos += 1
+            if not lote:
+                esgotado = True
+                break
+            if total_bruto is not None and consultas * tam >= total_bruto:
+                esgotado = True
+                break
+            if novos == 0:
+                # O servidor repetiu a página (start ignorado): parar como
+                # truncado, para não entrar em laço nem mentir o total.
+                break
+
+        filtrados = [i for i in itens if casa_usuario(i, usuarios)]
+        base = {
+            "fonte": "cliente", "consultas": consultas,
+            "truncado": not esgotado,
+        }
+        if apenas_contar:
+            totais = [
+                {"usuario": token,
+                 "quantidade": sum(1 for i in filtrados if casa_usuario(i, [token]))}
+                for token in usuarios
+            ]
+            return {
+                "totais": totais, "total": len(filtrados),
+                "total_parcial": not esgotado, **base,
+            }
+
+        inicio = pagina * limit
+        da_pagina = filtrados[inicio:inicio + limit]
+        resultado = {
+            "processos": da_pagina,
+            "pagina_atual": pagina,
+            "itens_pagina": len(da_pagina),
+            "total_itens": len(filtrados),
+            "tem_proxima": (not esgotado) or (inicio + limit < len(filtrados)),
+            "filtro_usuarios_geradores": {"informado": usuarios, **base},
+        }
+        if not esgotado:
+            resultado["total_itens_parcial"] = True
+        return resultado
 
     async def alterar_processo(
         self,

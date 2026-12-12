@@ -52,6 +52,7 @@ Funciona com qualquer instância SEI que tenha o módulo mod-wssei v2 instalado.
 ### Compatibilidade de versão do mod-wssei
 - **Todos os ~116 endpoints existem desde o mod-wssei 2.0.0** (SEI 4.0.x)
 - Exceções: `sei_listar_relacionamentos` (`GET /processo/{id}/relacionamentos`) requer **mod-wssei 3.0.2+** (SEI 5.0.x); `sei_remover_marcador_processo` (`POST /marcador/processo/{id}/remover`) usa rota que **o mod-wssei oficial não tem** (conferido até a 3.0.6) — vem de `patches/mod-wssei-remover-marcador.patch`, que o órgão aplica. Sem a rota, a tool diz que ela não respondeu como rota do wssei (404/405/500 sem JSON `sucesso`)
+- O filtro por usuário gerador em `GET /processo/pesquisar` (`idUsuarioGerador1..3`) também **não está no oficial até a 3.0.6** — vem de `patches/mod-wssei-pesquisar-usuario-gerador.patch` (master/3.0.x, aplica na 3.0.6) ou `patches/mod-wssei-pesquisar-usuario-gerador-2.2.1.patch` (SEI 4.1.x, aplica na 2.2.0 e 2.2.1). Sem o patch, o MCP filtra no cliente (ver seção abaixo)
 - **Marcador vazio NÃO remove** no SEI 4+: `AndamentoMarcadorRN::cadastrar/alterar` recusam com "Marcador não informado." (o `gerenciar` do SEI 3.1, que tratava id nulo como remoção, sumiu quando o processo passou a ter vários marcadores). Remoção é `AndamentoMarcadorRN::remover`, que grava o andamento de remoção mesmo sem o marcador estar no processo e não filtra por unidade — o patch confere antes
 - Tabela de compatibilidade SEI ↔ mod-wssei:
   - SEI 4.0.x → mod-wssei 2.0.x (131 endpoints)
@@ -81,6 +82,17 @@ Funciona com qualquer instância SEI que tenha o módulo mod-wssei v2 instalado.
 - Flags viram boolean; textos passam por `html.unescape`; `prazo` extraído em ISO; hex removido do nome do marcador. `incluir_detalhe=true` reanexa ciências/anotações; `apenas_contar=true` dá contagem barata
 - `sei_resumo_processos` mantém REST direto (precisa dos flags estruturados de status para agrupamento)
 - Cache in-memory TTL 1h no SEIClient para: `pesquisar_tipos_processo`, `listar_unidades_usuario`, `pesquisar_marcadores`
+
+### Pesquisa de processos/documentos (`sei_pesquisar_processos`)
+- **O `start` do `/processo/pesquisar` é OFFSET no Solr, não página.** `montaConsultaSolr` faz `$parametros->start = getNumPaginaAtual()` direto. O cliente agora recebe `pagina` e envia `pagina * limit`; antes `pagina=1` repetia a página 0 deslocada em uma linha (relato TJRR, dez/2026). `tem_proxima` passou a usar o `total` do Solr, não `len(itens) >= limit`
+- O Solr indexa documentos **e** processos: a resposta traz uma linha por documento (dados do processo repetidos) e linhas de processo sem documento. `resumir_item` (pesquisa.py) achata os campos: `id_documento` nulo = linha de processo; `documento` `[]` vira `null` (PHP codifica `array()` vazio como lista e array associativo como objeto). `resumido=false` devolve o item bruto com `documento` normalizado
+- **Filtro por usuário gerador**: a tela web usa 3 campos (`IdUsuarioGerador1..3` no core, `id_usu_ger` no Solr), mas o wssei oficial não expunha. A tool aceita `usuarios_geradores` (até 3, separados por vírgula; sigla, nome completo ou id):
+  - **com o patch** (`patches/mod-wssei-pesquisar-usuario-gerador.patch` para master/3.0.x, aplica na 3.0.6; `...-2.2.1.patch` para SEI 4.1.x, aplica na 2.2.0/2.2.1), o filtro vai ao Solr e o total é exato. O patch valida os ids com `FILTER_VALIDATE_INT` na rota e `(int)` na RN (sintaxe Solr no valor não entra na consulta) e aceita `-1`, usado pela sonda
+  - **sem o patch**, o MCP sonda com `idUsuarioGerador1=-1` (total 0 = suporta; cacheado 1 h) e faz fallback: varre em páginas de 1.000, filtra por id/sigla/nome no cliente, com teto de 50 páginas (50 mil itens) e `truncado=true` explícito. O Slim ignora parâmetro desconhecido em silêncio — mandar o filtro às cegas devolveria resultado não filtrado como se tivesse filtrado
+  - `apenas_contar=true` devolve totais por usuário: 3 requisições `limit=1` com o patch; varredura única no fallback
+- **`limit` máximo 1000**: acima disso o wssei monta resposta de vários MB e pode dar 504 (relato TJRR). Com a paginação corrigida, não é preciso pedir milhares de uma vez
+- `sei_pesquisar_usuarios` mandava `filter`, mas `/usuario/pesquisar` lê `palavrachave` (e ignora `limit`/`start`; devolve no máximo 50). Corrigido — é o caminho para resolver sigla/nome → id do filtro
+- Testes: `tests/test_pesquisar_processos.py`
 
 ### WAF / Cloudflare (sei.antaq.gov.br) — bloqueio de borda
 - Desde a migração SEI 3.1 → 5 (jun/2026), **todo o domínio sei.antaq.gov.br está atrás de um Cloudflare Managed Challenge** (header `cf-mitigated: challenge`, página "Just a moment...", `server: cloudflare`)

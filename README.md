@@ -151,7 +151,7 @@ Com o MCP SEI Pro configurado, basta conversar com o Claude em linguagem natural
 | Tool | Descrição |
 |------|-----------|
 | `sei_listar_processos` | Lista caixa da unidade via scraper web (~23× mais rápido que REST). Suporta `apenas_meus`, `tipo`, `filtro` |
-| `sei_pesquisar_processos` | Pesquisa por texto, descrição, datas, unidade geradora, assunto ou grupo de acompanhamento |
+| `sei_pesquisar_processos` | Pesquisa processos/documentos por texto, datas, unidade, assunto, grupo e usuário gerador (até 3); `apenas_contar` devolve só os totais |
 | `sei_consultar_processo` | **Híbrido**: REST (especificacao, assuntos, interessados, observacoes) + Web (lista de documentos da árvore) em paralelo |
 | `sei_resumo_processos` | Resumo agrupado por 17 campos (usa REST direto para flags estruturadas) |
 | `sei_listar_unidades_processo` | Lista unidades onde o processo está aberto |

@@ -25,6 +25,12 @@ class SEISimulado:
     def __init__(self, senha: str = SENHA_CERTA):
         self.senha = senha
         self.chamadas: list[str] = []
+        # (caminho, query) de cada requisição, na ordem — é como os testes
+        # conferem o que o cliente realmente mandou (ex.: start de paginação).
+        self.parametros: list[tuple[str, dict[str, str]]] = []
+        # Resposta sob medida por caminho; devolver None deixa o simulador
+        # seguir o comportamento padrão. Roda depois da checagem de token.
+        self.responder = None
         self.tokens_validos: set[str] = set()
         self.negados: set[str] = set()        # paths com 403 de permissão do wssei
         self.fora_do_ar = False                # ConnectError em tudo
@@ -54,6 +60,7 @@ class SEISimulado:
     async def handler(self, request: httpx.Request) -> httpx.Response:
         caminho = request.url.path.split("/api/v2", 1)[-1]
         self.chamadas.append(caminho)
+        self.parametros.append((caminho, dict(request.url.params)))
         # Cede o event loop como uma rede de verdade: sem isto, chamadas
         # "simultâneas" rodariam em fila e uma corrida de login nunca apareceria.
         await asyncio.sleep(0.01)
@@ -95,6 +102,10 @@ class SEISimulado:
             return httpx.Response(403, json={"sucesso": False,
                                              "mensagem": "Acesso ao protocolo não autorizado."},
                                   request=request)
+        if self.responder is not None:
+            resposta = self.responder(caminho, request)
+            if resposta is not None:
+                return resposta
         if caminho == "/versao":
             return httpx.Response(200, json={"sucesso": True,
                                              "data": {"sei": "5.0.4", "wssei": "3.0.2"}},

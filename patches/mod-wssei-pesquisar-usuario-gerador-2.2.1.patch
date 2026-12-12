@@ -1,0 +1,101 @@
+From 0297b520441db5745bf36b356c86ad38444e840f Mon Sep 17 00:00:00 2001
+From: Pedro Soares <pedrohsoares.adv@gmail.com>
+Date: Fri, 11 Dec 2026 23:11:28 -0300
+Subject: [PATCH] =?UTF-8?q?feat(pesquisa):=20filtro=20por=20usu=C3=A1rio?=
+ =?UTF-8?q?=20gerador=20em=20/processo/pesquisar=20(v2.2.1)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+A tela web do SEI filtra documentos por até 3 usuários geradores
+(PesquisaProtocoloSolrDTO do core, campos IdUsuarioGerador1..3), mas a
+rota do wssei não expunha esses campos: a única saída era baixar todos
+os resultados e filtrar no cliente — inviável em períodos longos.
+
+Agora a rota lê idUsuarioGerador1/2/3, o DTO os declara e a consulta
+Solr acrescenta (id_usu_ger:X OR id_usu_ger:Y). É o mesmo filtro da
+tela web, com total exato e sem tráfego desnecessário. O parâmetro não
+interfere em nenhuma consulta que não o informe.
+
+Os ids passam por FILTER_VALIDATE_INT na rota e por (int) na RN: sem
+isso, um valor com sintaxe Solr entraria na consulta. A sonda de
+capacidade do MCP usa -1 de propósito, então a validação aceita
+inteiros negativos.
+
+Variante para a v2.2.1 (SEI 4.1.x), que não tem o diretório swagger.
+
+Co-Authored-By: Claude Code <noreply@anthropic.com>
+---
+ src/dto/MdWsSeiPesquisaProtocoloSolrDTO.php |  3 +++
+ src/rn/MdWsSeiProcedimentoRN.php            | 17 +++++++++++++++++
+ src/versao/v2/MdWsSeiServicosV2.php         | 12 ++++++++++++
+ 3 files changed, 32 insertions(+)
+
+diff --git a/src/dto/MdWsSeiPesquisaProtocoloSolrDTO.php b/src/dto/MdWsSeiPesquisaProtocoloSolrDTO.php
+index f9615e0..23fae58 100644
+--- a/src/dto/MdWsSeiPesquisaProtocoloSolrDTO.php
++++ b/src/dto/MdWsSeiPesquisaProtocoloSolrDTO.php
+@@ -21,6 +21,9 @@ class MdWsSeiPesquisaProtocoloSolrDTO extends InfraDTO{
+       $this->adicionarAtributo(InfraDTO::$PREFIXO_NUM, 'IdGrupoAcompanhamentoProcedimento');
+       $this->adicionarAtributo(InfraDTO::$PREFIXO_NUM, 'IdUnidadeGeradora');
+       $this->adicionarAtributo(InfraDTO::$PREFIXO_NUM, 'IdAssunto');
++      $this->adicionarAtributo(InfraDTO::$PREFIXO_NUM, 'IdUsuarioGerador1');
++      $this->adicionarAtributo(InfraDTO::$PREFIXO_NUM, 'IdUsuarioGerador2');
++      $this->adicionarAtributo(InfraDTO::$PREFIXO_NUM, 'IdUsuarioGerador3');
+       $this->adicionarAtributo(InfraDTO::$PREFIXO_STR, 'buscaRapida');
+   }
+ }
+diff --git a/src/rn/MdWsSeiProcedimentoRN.php b/src/rn/MdWsSeiProcedimentoRN.php
+index 81218cf..930eaa1 100644
+--- a/src/rn/MdWsSeiProcedimentoRN.php
++++ b/src/rn/MdWsSeiProcedimentoRN.php
+@@ -2133,6 +2133,23 @@ class MdWsSeiProcedimentoRN extends InfraRN
+         $partialfields .= 'dta_ger:[' . $ano1 . '-' . $mes1 . '-' . $dia1 . 'T00:00:00Z TO ' . $ano2 . '-' . $mes2 . '-' . $dia2 . 'T00:00:00Z]';
+     }
+ 
++      $arrUsuarioGerador = array();
++    if ($pesquisaProtocoloSolrDTO->isSetNumIdUsuarioGerador1() && $pesquisaProtocoloSolrDTO->getNumIdUsuarioGerador1() != null) {
++        $arrUsuarioGerador[] = 'id_usu_ger:' . (int) $pesquisaProtocoloSolrDTO->getNumIdUsuarioGerador1();
++    }
++    if ($pesquisaProtocoloSolrDTO->isSetNumIdUsuarioGerador2() && $pesquisaProtocoloSolrDTO->getNumIdUsuarioGerador2() != null) {
++        $arrUsuarioGerador[] = 'id_usu_ger:' . (int) $pesquisaProtocoloSolrDTO->getNumIdUsuarioGerador2();
++    }
++    if ($pesquisaProtocoloSolrDTO->isSetNumIdUsuarioGerador3() && $pesquisaProtocoloSolrDTO->getNumIdUsuarioGerador3() != null) {
++        $arrUsuarioGerador[] = 'id_usu_ger:' . (int) $pesquisaProtocoloSolrDTO->getNumIdUsuarioGerador3();
++    }
++    if (count($arrUsuarioGerador) > 0) {
++        if ($partialfields != '') {
++            $partialfields .= ' AND ';
++        }
++        $partialfields .= '(' . implode(' OR ', $arrUsuarioGerador) . ')';
++    }
++
+       $objUnidadeDTO = new UnidadeDTO();
+       $objUnidadeDTO->setBolExclusaoLogica(false);
+       $objUnidadeDTO->retStrSinProtocolo();
+diff --git a/src/versao/v2/MdWsSeiServicosV2.php b/src/versao/v2/MdWsSeiServicosV2.php
+index 7698324..287b5e9 100644
+--- a/src/versao/v2/MdWsSeiServicosV2.php
++++ b/src/versao/v2/MdWsSeiServicosV2.php
+@@ -1008,6 +1008,18 @@ class MdWsSeiServicosV2 extends MdWsSeiVersaoServicos
+                 if (!is_null($request->getParam('idAssunto')) && $request->getParam('idAssunto') != '') {
+                     $dto->setNumIdAssunto($request->getParam('idAssunto'));
+                 }
++                $idUsuarioGerador1 = $request->getParam('idUsuarioGerador1');
++                if (filter_var($idUsuarioGerador1, FILTER_VALIDATE_INT) !== false) {
++                    $dto->setNumIdUsuarioGerador1((int) $idUsuarioGerador1);
++                }
++                $idUsuarioGerador2 = $request->getParam('idUsuarioGerador2');
++                if (filter_var($idUsuarioGerador2, FILTER_VALIDATE_INT) !== false) {
++                    $dto->setNumIdUsuarioGerador2((int) $idUsuarioGerador2);
++                }
++                $idUsuarioGerador3 = $request->getParam('idUsuarioGerador3');
++                if (filter_var($idUsuarioGerador3, FILTER_VALIDATE_INT) !== false) {
++                    $dto->setNumIdUsuarioGerador3((int) $idUsuarioGerador3);
++                }
+                 if ($request->getParam('buscaRapida')) {
+                     $dto->setStrbuscaRapida(InfraUtil::retirarFormatacao($request->getParam('buscaRapida'), false));
+                 }
+-- 
+2.54.0 (Apple Git-157)
+
