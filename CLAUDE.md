@@ -92,6 +92,7 @@ Funciona com qualquer instância SEI que tenha o módulo mod-wssei v2 instalado.
   - `apenas_contar=true` devolve totais por usuário: 3 requisições `limit=1` com o patch; varredura única no fallback
 - **`limit` máximo 1000**: acima disso o wssei monta resposta de vários MB e pode dar 504 (relato TJRR). Com a paginação corrigida, não é preciso pedir milhares de uma vez
 - `sei_pesquisar_usuarios` mandava `filter`, mas `/usuario/pesquisar` lê `palavrachave` (e ignora `limit`/`start`; devolve no máximo 50). Corrigido — é o caminho para resolver sigla/nome → id do filtro
+- PR upstream preparado, ainda **não enviado**: corpo em `patches/mod-wssei-pesquisar-usuario-gerador-PR.md` e passo a passo em `patches/mod-wssei-COMO-PUBLICAR-PR.md`
 - Testes: `tests/test_pesquisar_processos.py`
 
 ### WAF / Cloudflare (sei.antaq.gov.br) — bloqueio de borda

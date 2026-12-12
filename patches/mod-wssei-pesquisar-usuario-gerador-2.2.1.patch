@@ -1,4 +1,4 @@
-From 0297b520441db5745bf36b356c86ad38444e840f Mon Sep 17 00:00:00 2001
+From 3d2ee4b9de8c8e9ad60e2c11f382149ec1cc14f9 Mon Sep 17 00:00:00 2001
 From: Pedro Soares <pedrohsoares.adv@gmail.com>
 Date: Fri, 11 Dec 2026 23:11:28 -0300
 Subject: [PATCH] =?UTF-8?q?feat(pesquisa):=20filtro=20por=20usu=C3=A1rio?=
@@ -46,7 +46,7 @@ index f9615e0..23fae58 100644
    }
  }
 diff --git a/src/rn/MdWsSeiProcedimentoRN.php b/src/rn/MdWsSeiProcedimentoRN.php
-index 81218cf..930eaa1 100644
+index 81218cf..99bcca1 100644
 --- a/src/rn/MdWsSeiProcedimentoRN.php
 +++ b/src/rn/MdWsSeiProcedimentoRN.php
 @@ -2133,6 +2133,23 @@ class MdWsSeiProcedimentoRN extends InfraRN
@@ -64,10 +64,10 @@ index 81218cf..930eaa1 100644
 +        $arrUsuarioGerador[] = 'id_usu_ger:' . (int) $pesquisaProtocoloSolrDTO->getNumIdUsuarioGerador3();
 +    }
 +    if (count($arrUsuarioGerador) > 0) {
-+        if ($partialfields != '') {
-+            $partialfields .= ' AND ';
-+        }
-+        $partialfields .= '(' . implode(' OR ', $arrUsuarioGerador) . ')';
++      if ($partialfields != '') {
++        $partialfields .= ' AND ';
++      }
++      $partialfields .= '(' . implode(' OR ', $arrUsuarioGerador) . ')';
 +    }
 +
        $objUnidadeDTO = new UnidadeDTO();
