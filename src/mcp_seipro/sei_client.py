@@ -9,7 +9,7 @@ import os
 import re
 import time
 from typing import Any, Optional
-from urllib.parse import urlsplit
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
@@ -663,6 +663,25 @@ class SEIClient:
         """Faz request com re-autenticação automática em caso de 401/403."""
         headers = await self._get_headers()
         kwargs.setdefault("headers", {}).update(headers)
+        if (
+            isinstance(kwargs.get("data"), dict)
+            and not kwargs.get("files")
+            and "content" not in kwargs
+            and isinstance(self._client, httpx.AsyncClient)
+        ):
+            raw_data = {
+                k: ("" if v is None else v)
+                for k, v in kwargs.pop("data").items()
+            }
+            encoded = urlencode(
+                raw_data,
+                doseq=True,
+                encoding="iso-8859-1",
+                errors="replace",
+            )
+            kwargs["content"] = encoded.encode("ascii")
+            if not any(k.lower() == "content-type" for k in kwargs["headers"]):
+                kwargs["headers"]["Content-Type"] = "application/x-www-form-urlencoded"
         resp = await self._client.request(method, f"{self.base_url}{path}", **kwargs)
         if await self._handle_cloudflare(resp):
             # escalou p/ browser: re-autentica e refaz a requisição

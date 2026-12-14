@@ -207,6 +207,7 @@ class BrowserClient:
         *,
         params: Any = None,
         data: Any = None,
+        content: Any = None,
         json: Any = None,
         headers: Optional[dict] = None,
         files: Any = None,
@@ -224,7 +225,7 @@ class BrowserClient:
             if files:
                 result = await self._do_multipart(method, full_url, req_headers, data, files)
             else:
-                body, ctype = self._encode_body(data, json)
+                body, ctype = self._encode_body(data if data is not None else content, json)
                 if ctype and "content-type" not in {k.lower() for k in req_headers}:
                     req_headers["Content-Type"] = ctype
                 result = await self._page.evaluate(_JS_FETCH, [full_url, method, req_headers, body])
@@ -260,8 +261,12 @@ class BrowserClient:
             body = data.decode() if isinstance(data, bytes) else data
             return body, "application/x-www-form-urlencoded"
         # dict -> urlencoded
-        return urlencode({k: ("" if v is None else v) for k, v in data.items()}), \
-            "application/x-www-form-urlencoded"
+        return urlencode(
+            {k: ("" if v is None else v) for k, v in data.items()},
+            doseq=True,
+            encoding="iso-8859-1",
+            errors="replace",
+        ), "application/x-www-form-urlencoded"
 
     async def _do_multipart(self, method, url, headers, data, files) -> dict:
         # files no formato httpx: {"anexo": (nome, fileobj[, content_type])}
