@@ -5,6 +5,7 @@ import base64
 import html as html_lib
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -392,6 +393,32 @@ class SEIClient:
         ).lower()
         self._old_httpx = None  # httpx anterior, guardado p/ fechar após escalar
 
+        # Controle opcional de concorrência e cadência em _request (desabilitado por padrão).
+        if "sei_max_concurrency" in kwargs:
+            raw_max_concurrency = kwargs["sei_max_concurrency"]
+        elif "max_concurrency" in kwargs:
+            raw_max_concurrency = kwargs["max_concurrency"]
+        else:
+            raw_max_concurrency = os.environ.get("SEI_MAX_CONCURRENCY", "")
+        if "sei_min_interval_ms" in kwargs:
+            raw_min_interval_ms = kwargs["sei_min_interval_ms"]
+        elif "min_interval_ms" in kwargs:
+            raw_min_interval_ms = kwargs["min_interval_ms"]
+        else:
+            raw_min_interval_ms = os.environ.get("SEI_MIN_INTERVAL_MS", "")
+        self._max_concurrency: int = self._parse_positive_int(
+            raw_max_concurrency, "SEI_MAX_CONCURRENCY"
+        )
+        self._min_interval_ms: float = self._parse_positive_float(
+            raw_min_interval_ms, "SEI_MIN_INTERVAL_MS"
+        )
+        self._min_interval_s: float = self._min_interval_ms / 1000.0
+        self._request_semaphore: Optional[asyncio.Semaphore] = None
+        self._request_semaphore_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._rate_lock: Optional[asyncio.Lock] = None
+        self._rate_lock_loop: Optional[asyncio.AbstractEventLoop] = None
+        self._last_request_started_at: Optional[float] = None
+
         if self._transport_mode == "browser":
             from .browser_transport import BrowserClient
             self._client = BrowserClient(
@@ -408,6 +435,51 @@ class SEIClient:
                 headers=default_headers,
                 cookies=cookies,
             )
+
+    @staticmethod
+    def _parse_positive_int(raw: Any, env_name: str = "") -> int:
+        """Converte parâmetro/env var para inteiro positivo; <= 0, vazio ou inválido desabilita (0)."""
+        if raw is None or isinstance(raw, bool):
+            return 0
+        if isinstance(raw, int):
+            return raw if raw > 0 else 0
+        texto = str(raw).strip()
+        if not texto:
+            return 0
+        try:
+            valor = int(texto)
+        except (TypeError, ValueError):
+            if env_name:
+                logger.warning("%s=%r inválido — desabilitado", env_name, raw)
+            return 0
+        return valor if valor > 0 else 0
+
+    @staticmethod
+    def _parse_positive_float(raw: Any, env_name: str = "") -> float:
+        """Converte parâmetro/env var para float positivo; <= 0, vazio ou inválido desabilita (0.0)."""
+        if raw is None or isinstance(raw, bool):
+            return 0.0
+        if isinstance(raw, (int, float)):
+            valor = float(raw)
+            if not math.isfinite(valor):
+                if env_name:
+                    logger.warning("%s=%r inválido — desabilitado", env_name, raw)
+                return 0.0
+            return valor if valor > 0 else 0.0
+        texto = str(raw).strip()
+        if not texto:
+            return 0.0
+        try:
+            valor = float(texto)
+        except (TypeError, ValueError):
+            if env_name:
+                logger.warning("%s=%r inválido — desabilitado", env_name, raw)
+            return 0.0
+        if not math.isfinite(valor):
+            if env_name:
+                logger.warning("%s=%r inválido — desabilitado", env_name, raw)
+            return 0.0
+        return valor if valor > 0 else 0.0
 
     @staticmethod
     def _parse_extra_headers(raw: str) -> dict:
@@ -659,15 +731,60 @@ class SEIClient:
             logger.info("Token recusado (%s), re-autenticando uma vez...", resp.status_code)
             await self._autenticar_sem_trava()
 
+    def _get_request_semaphore(self) -> Optional[asyncio.Semaphore]:
+        """Inicializa lazily o Semaphore de concorrência no event loop ativo."""
+        if self._max_concurrency <= 0:
+            return None
+        loop = asyncio.get_running_loop()
+        if self._request_semaphore is None or self._request_semaphore_loop is not loop:
+            self._request_semaphore = asyncio.Semaphore(self._max_concurrency)
+            self._request_semaphore_loop = loop
+        return self._request_semaphore
+
+    def _get_rate_lock(self) -> Optional[asyncio.Lock]:
+        """Inicializa lazily o Lock de cadência no event loop ativo."""
+        if self._min_interval_s <= 0:
+            return None
+        loop = asyncio.get_running_loop()
+        if self._rate_lock is None or self._rate_lock_loop is not loop:
+            self._rate_lock = asyncio.Lock()
+            self._rate_lock_loop = loop
+        return self._rate_lock
+
+    async def _wait_min_interval(self) -> None:
+        """Garante intervalo mínimo entre o início de requisições consecutivas."""
+        lock = self._get_rate_lock()
+        if lock is None:
+            return
+        async with lock:
+            now = time.monotonic()
+            if self._last_request_started_at is not None:
+                remaining = self._min_interval_s - (now - self._last_request_started_at)
+                if remaining > 0:
+                    await asyncio.sleep(remaining)
+                    now = time.monotonic()
+            self._last_request_started_at = now
+
+    async def _send_request(self, method: str, path: str, **kwargs) -> httpx.Response:
+        await self._wait_min_interval()
+        return await self._client.request(method, f"{self.base_url}{path}", **kwargs)
+
     async def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
         """Faz request com re-autenticação automática em caso de 401/403."""
+        semaphore = self._get_request_semaphore()
+        if semaphore is None:
+            return await self._request_impl(method, path, **kwargs)
+        async with semaphore:
+            return await self._request_impl(method, path, **kwargs)
+
+    async def _request_impl(self, method: str, path: str, **kwargs) -> httpx.Response:
         headers = await self._get_headers()
         kwargs.setdefault("headers", {}).update(headers)
-        resp = await self._client.request(method, f"{self.base_url}{path}", **kwargs)
+        resp = await self._send_request(method, path, **kwargs)
         if await self._handle_cloudflare(resp):
             # escalou p/ browser: re-autentica e refaz a requisição
             kwargs["headers"].update(await self._get_headers())
-            resp = await self._client.request(method, f"{self.base_url}{path}", **kwargs)
+            resp = await self._send_request(method, path, **kwargs)
             await self._handle_cloudflare(resp)
         # Bloqueio de WAF (managed rule) NÃO é expiração de token — erro claro,
         # sem re-autenticar à toa (o retry daria 403 de novo).
@@ -675,7 +792,7 @@ class SEIClient:
         if resp.status_code in (401, 403):
             await self._renovar_token_ou_negar(resp, kwargs["headers"].get("token"))
             kwargs["headers"].update({"token": self._token})
-            resp = await self._client.request(method, f"{self.base_url}{path}", **kwargs)
+            resp = await self._send_request(method, path, **kwargs)
             await self._handle_cloudflare(resp)
             self._raise_if_waf_block(resp)
             if resp.status_code in (401, 403):
