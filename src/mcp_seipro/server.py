@@ -611,20 +611,39 @@ async def sei_pesquisar_unidades(
 async def sei_listar_usuarios(
     filtro: str = "",
     apenas_unidade: bool = True,
+    limit: int = 50,
+    pagina: int = 0,
     ctx: Context = None,
 ) -> str:
-    """Lista usuários no SEI, com filtro por nome ou sigla.
+    """Lista usuários no SEI, com filtro por nome ou sigla e paginação.
 
     - apenas_unidade=true (padrão): só usuários com permissão na unidade
       atual — ideal para atribuição de processos
     - apenas_unidade=false: todos os usuários do órgão
+    - limit: máximo de usuários por página (padrão 50)
+    - pagina: número da página (0=primeira, 1=segunda, etc.)
 
     Use o campo id_usuario retornado para sei_atribuir_processo.
     """
     try:
         client = _get_client(ctx)
         result = await client.listar_usuarios(filtro=filtro, apenas_unidade=apenas_unidade)
-        return _json(result)
+        usuarios = result.get("usuarios", [])
+        total = len(usuarios)
+        page_size = max(1, limit)
+        pagina_atual = max(0, pagina)
+        inicio = pagina_atual * page_size
+        fim = inicio + page_size
+        usuarios_pagina = usuarios[inicio:fim]
+        total_paginas = (total + page_size - 1) // page_size
+        return _json({
+            "usuarios": usuarios_pagina,
+            "pagina_atual": pagina_atual,
+            "itens_pagina": len(usuarios_pagina),
+            "total_itens": total,
+            "total_paginas": total_paginas,
+            "tem_proxima": fim < total,
+        })
     except Exception as e:
         return _error(str(e))
 
