@@ -1049,6 +1049,52 @@ class SEIClient:
             raise Exception(f"Erro ao consultar documento externo {id_documento}: {data.get('mensagem')}")
         return data["data"]
 
+    async def _campos_para_alterar_documento(
+        self, tipo: str, id_documento: str,
+        descricao: str, nivel_acesso: str, id_hipotese_legal: str,
+    ) -> dict:
+        """Corpo completo do /documento/{tipo}/{id}/alterar.
+
+        O wssei remonta o documento a partir do POST: o que não vai é apagado, e
+        o externo sem tipo, número e data é recusado. Parte-se do que o SEI tem
+        hoje (textos vêm com escape de HTML) e troca-se só o que foi informado.
+        """
+        consultar = (
+            self.consultar_documento_externo if tipo == "externo"
+            else self.consultar_documento_interno
+        )
+        atual = await consultar(id_documento)
+
+        def texto(chave: str) -> str:
+            return html_lib.unescape(str(atual.get(chave) or ""))
+
+        def ids(chave: str) -> str:
+            return ",".join(str(item["id"]) for item in atual.get(chave) or [])
+
+        campos = {
+            chave: texto(chave)
+            for chave in ("descricao", "observacao", "nivelAcesso", "idHipoteseLegal", "grauSigilo")
+        }
+        campos.update({chave: ids(chave) for chave in ("assuntos", "interessados", "destinatarios")})
+        if tipo == "externo":
+            campos.update(
+                {c: texto(c) for c in ("idSerie", "numero", "dataElaboracao", "idTipoConferencia")}
+            )
+            campos["remetente"] = str((atual.get("remetente") or {}).get("id") or "")
+
+        if descricao:
+            campos["descricao"] = descricao
+        if nivel_acesso:
+            campos["nivelAcesso"] = nivel_acesso
+            # O que só vale para o nível anterior não acompanha a mudança.
+            if nivel_acesso == "0":
+                campos["idHipoteseLegal"] = ""
+            if nivel_acesso != "2":
+                campos["grauSigilo"] = ""
+        if id_hipotese_legal:
+            campos["idHipoteseLegal"] = id_hipotese_legal
+        return campos
+
     async def alterar_documento_interno(
         self,
         id_documento: str,
@@ -1057,15 +1103,13 @@ class SEIClient:
         id_hipotese_legal: str = "",
     ) -> dict:
         """Altera metadados de um documento interno (não o conteúdo).
+
+        O que não for informado é mantido.
         Disponível desde mod-wssei 2.0.0 (SEI 4.0.x).
         """
-        payload: dict = {}
-        if descricao:
-            payload["descricao"] = descricao
-        if nivel_acesso:
-            payload["nivelAcesso"] = nivel_acesso
-        if id_hipotese_legal:
-            payload["idHipoteseLegal"] = id_hipotese_legal
+        payload = await self._campos_para_alterar_documento(
+            "interno", id_documento, descricao, nivel_acesso, id_hipotese_legal,
+        )
         resp = await self._request(
             "POST", f"/documento/interno/{id_documento}/alterar", data=payload
         )
@@ -1086,17 +1130,14 @@ class SEIClient:
     ) -> dict:
         """Altera metadados de um documento externo (e opcionalmente substitui o arquivo).
 
-        O arquivo de substituição aceita caminho local (`arquivo_path`) ou
-        conteúdo em memória (`arquivo_bytes` + `nome_arquivo`).
+        O que não for informado é mantido. O arquivo de substituição aceita
+        caminho local (`arquivo_path`) ou conteúdo em memória (`arquivo_bytes` +
+        `nome_arquivo`).
         Disponível desde mod-wssei 2.0.0 (SEI 4.0.x).
         """
-        payload: dict = {}
-        if descricao:
-            payload["descricao"] = descricao
-        if nivel_acesso:
-            payload["nivelAcesso"] = nivel_acesso
-        if id_hipotese_legal:
-            payload["idHipoteseLegal"] = id_hipotese_legal
+        payload = await self._campos_para_alterar_documento(
+            "externo", id_documento, descricao, nivel_acesso, id_hipotese_legal,
+        )
 
         if arquivo_path or arquivo_bytes:
             nome, conteudo = self._ler_arquivo(

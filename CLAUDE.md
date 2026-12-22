@@ -220,8 +220,8 @@ Funciona com qualquer instância SEI que tenha o módulo mod-wssei v2 instalado.
 - O que não vai no corpo é **apagado**. `alterar_processo` reenvia especificação, assuntos, **interessados** e a **observação da unidade atual**; a tool converte `""` (campo omitido) em `None`
 - A unidade atual só vem em `IdUnidadeAtual` do `/autenticar` → `SEIClient.unidade_atual()` faz um login novo na hora (só quando há observação a preservar ou criar). `POST /observacao/` exige `unidade`; há uma observação por unidade e processo
 - Anotação: o wssei só aceita prioridade `S`/`N`; qualquer outro valor vira `N` em silêncio
-- **Pendente**: `sei_alterar_documento_interno` mudando só o nível de acesso apaga a descrição e a observação do documento (medido 22/12/2026, SEI 5.0.0 / wssei 3.0.6); o externo não foi medido
-- Testes: `tests/test_alterar_processo_observacao.py`
+- Documento: o wssei sobrescreve descrição, nível, hipótese, grau, assuntos, interessados, destinatários e observação (no externo também número, tipo, data, tipo de conferência e remetente — sem tipo, recusa). `_campos_para_alterar_documento` parte do `/documento/{interno,externo}/consultar` (completo desde o 2.0.0, textos com escape de HTML) e troca só o informado; se a consulta falha, não grava
+- Testes: `tests/test_alterar_processo_observacao.py`, `tests/test_alterar_documento.py`
 
 ### Limitações conhecidas
 - **Cancelar/excluir DOCUMENTO não existe na API**: o mod-wssei (conferido no master, 3.x) não tem rota nem RN para isso — as únicas rotas "cancelar" são `/bloco/assinatura/{id}/disponibilizacao/cancelar` e `/processo/{protocolo}/cancelar/sobrestamento`. Uma minuta indesejada só sai pela interface web (ou pelo scraper, hoje inoperante por SSO). Não há como fechar esse ciclo de erro do agente sem mudança no módulo

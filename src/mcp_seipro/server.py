@@ -3869,7 +3869,7 @@ async def sei_alterar_documento_interno(
 ) -> str:
     """Altera metadados de um documento interno (não o conteúdo HTML).
 
-    Para alterar o conteúdo, use sei_editar_secao.
+    Para alterar o conteúdo, use sei_editar_secao. Campo omitido é mantido.
     - id_documento: ID interno do documento
     - descricao: nova descrição
     - nivel_acesso: 0=público, 1=restrito, 2=sigiloso
@@ -3904,6 +3904,7 @@ async def sei_alterar_documento_externo(
 ) -> str:
     """Altera metadados de um documento externo (e opcionalmente substitui o arquivo).
 
+    Campo omitido é mantido.
     - id_documento: ID interno do documento
     - descricao: nova descrição
     - nivel_acesso: 0=público, 1=restrito, 2=sigiloso
