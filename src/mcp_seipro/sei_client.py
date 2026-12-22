@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import time
+import unicodedata
 from typing import Any, Optional
 from urllib.parse import quote, urlsplit
 
@@ -295,6 +296,13 @@ _RELOGIN_IDADE_MIN_S = float(os.environ.get("SEI_RELOGIN_IDADE_MIN_S", "60"))
 _CACHE_POR_UNIDADE = ("marcadores:",)
 
 
+def _sem_acentos(texto: str) -> str:
+    """Para comparar nomes sem distinguir acento nem maiúsculas."""
+    return "".join(
+        c for c in unicodedata.normalize("NFKD", texto) if not unicodedata.combining(c)
+    ).casefold()
+
+
 class SEIClient:
     """Cliente REST assíncrono para qualquer instância do SEI com mod-wssei v2."""
 
@@ -325,6 +333,8 @@ class SEIClient:
         self._guarda_login = kwargs.get("guarda_login")
         self._unidade_ativa: Optional[str] = None
         self._id_usuario: Optional[str] = None
+        # Unidade atual informada pelo último login (ver unidade_atual).
+        self._unidade_do_login: Optional[str] = None
         self._id_orgao_usuario: Optional[str] = None
         # Cache de metadados estáticos (TTL 1 hora). Evita chamadas REST
         # repetidas de ~3-5 s cada para dados que raramente mudam.
@@ -660,10 +670,11 @@ class SEIClient:
             logger.info("Token recusado (%s), re-autenticando uma vez...", resp.status_code)
             await self._autenticar_sem_trava()
 
-    async def _conversoes_do_servidor(self) -> int:
+    async def _conversoes_do_servidor(self) -> Optional[int]:
         """Quantas vezes o middleware do wssei converte o texto de UTF-8 para ISO.
 
-        0, 1 ou 2, conforme o PHP e a versão do wssei (ver charset_sei). Sonda só
+        0, 1 ou 2, conforme o PHP e a versão do wssei (ver charset_sei); None se
+        a sonda não determinar. Sonda só
         de leitura: procura "ação" nos tipos de documento externo com 0, 1 e 2
         codificações UTF-8; a que acha algo é a que chega certa ao banco. Vale
         1 h por cliente e só roda quando há acento a enviar.
@@ -684,10 +695,8 @@ class SEIClient:
             if achou:
                 self._cache_set("conversoes_do_servidor", n)
                 return n
-        logger.warning(
-            "Charset do SEI não determinado; usando ISO-8859-1, o padrão do manual do SEI."
-        )
-        return 0
+        logger.warning("Charset do SEI não determinado.")
+        return None
 
     async def _codificar_campos(self, path: str, data: dict) -> dict:
         """Deixa os textos acentuados de `data` na codificação que a rota espera."""
@@ -697,9 +706,21 @@ class SEIClient:
                 major = int(str((await self.versao()).get("wssei")).split(".")[0])
             except ValueError:
                 logger.warning("Versão do wssei não identificada; supondo 3.x.")
-        return charset_sei.codificar_campos(
-            path, data, await self._conversoes_do_servidor(), major
-        )
+        conversoes = await self._conversoes_do_servidor()
+        if conversoes is None:
+            conversoes = 0  # ISO-8859-1, o padrão do manual do SEI
+        return charset_sei.codificar_campos(path, data, conversoes, major)
+
+    async def _codificar_consulta(self, path: str, params: dict) -> tuple[str, Optional[dict]]:
+        """(path, params) de um GET com acento, na codificação que o wssei espera.
+
+        O middleware converte a query string como converte o corpo. Sem saber o
+        charset, a busca segue em UTF-8, como o httpx a manda.
+        """
+        conversoes = await self._conversoes_do_servidor()
+        if conversoes is None:
+            return path, params
+        return f"{path}?{charset_sei.consulta(params, conversoes)}", None
 
     async def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
         """Faz request com re-autenticação automática em caso de 401/403."""
@@ -707,6 +728,8 @@ class SEIClient:
             campos = await self._codificar_campos(path, kwargs.pop("data"))
             kwargs["content"] = charset_sei.formulario(campos)
             kwargs.setdefault("headers", {})["Content-Type"] = "application/x-www-form-urlencoded"
+        if method == "GET" and charset_sei.precisa_codificar(kwargs.get("params")):
+            path, kwargs["params"] = await self._codificar_consulta(path, kwargs["params"])
         headers = await self._get_headers()
         kwargs.setdefault("headers", {}).update(headers)
         resp = await self._client.request(method, f"{self.base_url}{path}", **kwargs)
@@ -825,6 +848,8 @@ class SEIClient:
         id_orgao_usuario = login_data.get("IdOrgao") or login_data.get("idOrgao")
         if id_orgao_usuario is not None:
             self._id_orgao_usuario = str(id_orgao_usuario)
+        unidade = login_data.get("IdUnidadeAtual") or login_data.get("idUnidadeAtual")
+        self._unidade_do_login = str(unidade) if unidade else None
         logger.info("Autenticação SEI bem-sucedida")
         return self._token
 
@@ -1307,6 +1332,19 @@ class SEIClient:
         self._limpar_cache_da_unidade()
         return {"mensagem": data.get("mensagem")}
 
+    async def unidade_atual(self) -> str:
+        """Id da unidade em que o SEI vai executar a próxima chamada.
+
+        O SEI a guarda por usuário e ela muda em outra sessão ou no navegador;
+        o wssei só a informa no /autenticar. Por isso faz um login novo: gravar
+        na unidade errada é pior que o custo da requisição.
+        """
+        async with self._auth_lock:
+            await self._autenticar_sem_trava()
+        if not self._unidade_do_login:
+            raise Exception("O login no SEI não informou a unidade atual (IdUnidadeAtual).")
+        return self._unidade_do_login
+
     def _limpar_cache_da_unidade(self) -> None:
         """Descarta metadados cacheados que dependem da unidade (ex.: marcadores)."""
         for chave in [k for k in self._cache if k.startswith(_CACHE_POR_UNIDADE)]:
@@ -1748,6 +1786,19 @@ class SEIClient:
         assuntos_atuais = proc.get("assuntos", [])
         assuntos_ids = ",".join(str(a.get("id", "")) for a in assuntos_atuais)
 
+        # O POST remonta o processo: observação e interessados que não forem
+        # reenviados são apagados.
+        if observacao is None:
+            observacao = ""
+            if proc.get("observacoes"):
+                unidade = await self.unidade_atual()
+                observacao = next((
+                    # reenviada sem o htmlspecialchars, como a especificação
+                    html_lib.unescape(o.get("observacao") or "")
+                    for o in proc["observacoes"] if str(o.get("unidade")) == unidade
+                ), "")
+        interessados = ",".join(str(i["id"]) for i in proc.get("interessados") or [])
+
         payload = {
             "idTipoProcesso": proc.get("tipoProcesso", ""),
             "especificacao": (
@@ -1759,8 +1810,9 @@ class SEIClient:
             "nivelAcesso": na,
             "idHipoteseLegal": hl,
             "grauSigilo": proc.get("grauSigilo", ""),
-            "observacao": observacao if observacao is not None else "",
+            "observacao": observacao,
             "assuntos": assuntos_ids,
+            "interessados": interessados,
         }
 
         resp = await self._request(
@@ -1807,14 +1859,38 @@ class SEIClient:
             params["filter"] = filtro
         if favoritos:
             params["favoritos"] = favoritos
-        resp = await self._request("GET", "/processo/tipo/listar", params=params)
-        data = resp.json()
+        data = await self._pesquisar_tipos("/processo/tipo/listar", params)
         if not data.get("sucesso"):
             raise Exception(f"Erro ao pesquisar tipos de processo: {data.get('mensagem')}")
         result = self._paginated(data, "tipos", data.get("data", []), start, limit)
         if not filtro and not favoritos:
             self._cache_set(cache_key, result)
         return result
+
+    async def _pesquisar_tipos(self, path: str, params: dict) -> dict:
+        """Tipos de processo ou de documento; filtro com acento é aplicado aqui.
+
+        Nestas duas rotas o wssei compara o filtro no próprio PHP, supondo
+        UTF-8, e a partir da 3.0.5 nome acentuado de tipo de processo nunca casa,
+        seja qual for a codificação enviada. Sem filtro o wssei devolve todos.
+        `start` e `limit` repetem o corte do wssei: start é contado de 1.
+        """
+        filtro = params.get("filter", "")
+        if filtro.isascii():
+            return (await self._request("GET", path, params=params)).json()
+        resto = {k: v for k, v in params.items() if k not in ("filter", "start", "limit")}
+        data = (await self._request("GET", path, params=resto)).json()
+        if data.get("sucesso"):
+            alvo = _sem_acentos(filtro)
+            achados = [
+                t for t in data.get("data") or []
+                if alvo in _sem_acentos(html_lib.unescape(t.get("nome") or ""))
+            ]
+            data["total"] = len(achados)
+            inicio, limite = int(params.get("start") or 0), int(params.get("limit") or 0)
+            achados = achados[max(inicio - 1, 0):]
+            data["data"] = achados[:limite] if limite else achados
+        return data
 
     async def criar_processo(
         self,
@@ -1971,8 +2047,7 @@ class SEIClient:
             params["favoritos"] = favoritos
         if aplicabilidade:
             params["aplicabilidade"] = aplicabilidade
-        resp = await self._request("GET", "/documento/tipo/pesquisar", params=params)
-        data = resp.json()
+        data = await self._pesquisar_tipos("/documento/tipo/pesquisar", params)
         if not data.get("sucesso"):
             raise Exception(f"Erro ao pesquisar tipos de documento: {data.get('mensagem')}")
         return self._paginated(data, "tipos", data.get("data", []), start, limit)
@@ -2062,9 +2137,17 @@ class SEIClient:
         self,
         protocolo: str,
         descricao: str,
-        prioridade: str = "1",
+        prioridade: str = "N",
     ) -> dict:
-        """Cria anotação (post-it) em um processo."""
+        """Cria anotação (post-it) em um processo.
+
+        O wssei só entende prioridade "S" ou "N"; outro valor ele grava como "N"
+        sem avisar. "1" é o antigo padrão desta tool, que significava normal.
+        """
+        valor = str(prioridade).strip().upper()
+        if valor not in ("S", "N", "1", ""):
+            raise ValueError(f"Prioridade inválida: {prioridade!r}. Use S (prioridade) ou N (normal).")
+        prioridade = "S" if valor == "S" else "N"
         resp = await self._request(
             "POST",
             "/anotacao/",
@@ -3084,13 +3167,20 @@ class SEIClient:
         """Cria observação da unidade em um processo (diferente de anotação).
         Observação é visível apenas para a unidade, anotação é post-it individual.
         """
+        unidade = await self.unidade_atual()
         resp = await self._request(
             "POST", "/observacao/",
-            data={"protocolo": id_procedimento, "descricao": descricao},
+            data={"protocolo": id_procedimento, "descricao": descricao, "unidade": unidade},
         )
         data = resp.json()
         if not data.get("sucesso"):
-            raise Exception(f"Erro ao criar observação: {data.get('mensagem')}")
+            mensagem = data.get("mensagem")
+            if "ak1_observacao" in str(mensagem):
+                mensagem = (
+                    "a unidade já tem uma observação neste processo; para substituí-la, "
+                    "use sei_alterar_processo com o campo observacao."
+                )
+            raise Exception(f"Erro ao criar observação: {mensagem}")
         return data.get("data", {"mensagem": data.get("mensagem")})
 
     # ------------------------------------------------------------------

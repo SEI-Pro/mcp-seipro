@@ -1,4 +1,4 @@
-"""Codificação dos textos enviados ao wssei.
+"""Codificação dos textos enviados ao wssei, no corpo e na query string.
 
 O SEI grava em ISO-8859-1, mas o corpo chega em UTF-8 e quem converte é o
 servidor. O wssei faz isso num middleware com `mb_convert_encoding($item,
@@ -15,6 +15,11 @@ convertem o campo explicitamente de UTF-8 (`_CONVERSAO_EXPLICITA`).
 Então cada campo passa por N conversões UTF-8 → ISO-8859-1, e `codificar`
 aplica as mesmas N codificações UTF-8 para que o texto chegue certo ao banco. O
 N do middleware não se deduz da versão: `SEIClient._conversoes_do_servidor` mede.
+
+A query string passa pelo mesmo middleware. As buscas não têm conversão
+explícita nas rotas v2: os `utf8_decode` do filtro de contato, assunto e
+hipótese legal no wssei 2.x estão em métodos que só a API v1 chama. A exceção
+são os tipos de processo e de documento (`SEIClient._pesquisar_tipos`).
 """
 
 import mimetypes
@@ -93,6 +98,14 @@ def codificar_campos(
         if isinstance(v, str) and not v.isascii() and k not in CAMPOS_INTOCADOS else v
         for k, v in data.items()
     }
+
+
+def consulta(params: dict, conversoes: int) -> str:
+    """Query string de um GET, com os textos não ASCII já codificados."""
+    return urlencode({
+        k: codificar(v, conversoes) if isinstance(v, str) and not v.isascii() else v
+        for k, v in params.items()
+    })
 
 
 def formulario(data: dict) -> bytes:

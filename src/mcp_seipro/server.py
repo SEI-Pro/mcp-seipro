@@ -2311,19 +2311,20 @@ async def sei_alterar_processo(
     - nivel_acesso: 0=público, 1=restrito, 2=sigiloso
     - hipotese_legal: ID da hipótese legal (obrigatório se restrito/sigiloso).
       Use sei_pesquisar_hipoteses_legais para descobrir o ID.
-    - observacao: observações adicionais
+    - observacao: substitui a observação da unidade atual
 
-    Informe apenas os campos que deseja alterar.
+    Informe apenas os campos que deseja alterar; os demais são preservados.
     """
     try:
         client = _get_client(ctx)
         id_proc = await _resolver_processo(client, processo)
         result = await client.alterar_processo(
             id_procedimento=id_proc,
-            especificacao=especificacao,
-            nivel_acesso=nivel_acesso,
-            hipotese_legal=hipotese_legal,
-            observacao=observacao,
+            # "" é campo omitido pela tool; para o cliente seria apagar o valor
+            especificacao=especificacao or None,
+            nivel_acesso=nivel_acesso or None,
+            hipotese_legal=hipotese_legal or None,
+            observacao=observacao or None,
         )
         return _json(result)
     except Exception as e:
@@ -3636,7 +3637,7 @@ async def sei_pesquisar_blocos_assinatura(
 async def sei_criar_anotacao(
     processo: str,
     descricao: str,
-    prioridade: str = "1",
+    prioridade: str = "N",
     ctx: Context = None,
 ) -> str:
     """Cria uma anotação (post-it) em um processo no SEI.
@@ -3644,7 +3645,7 @@ async def sei_criar_anotacao(
     Parâmetros:
     - processo: protocolo formatado (ex: 50300.018905/2018-67) ou IdProcedimento
     - descricao: texto da anotação
-    - prioridade: nível de prioridade (1=normal)
+    - prioridade: "S" marca a anotação como prioridade; "N" (padrão) é normal
     """
     try:
         client = _get_client(ctx)
@@ -4364,6 +4365,7 @@ async def sei_criar_observacao(
 
     Diferente da anotação (post-it individual), a observação é
     vinculada à unidade e visível por todos os usuários da unidade.
+    Cada unidade tem uma por processo: se já houver, use sei_alterar_processo.
     Disponível desde mod-wssei 2.0.0 (SEI 4.0.x).
     Se falhar com erro inesperado, use sei_versao para verificar a versão instalada.
     """

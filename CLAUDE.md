@@ -209,8 +209,19 @@ Funciona com qualquer instância SEI que tenha o módulo mod-wssei v2 instalado.
 - Travessão, aspas curvas e reticências viram ASCII (o SEI descarta os bytes 0x80-0x9F em alguns campos); o resto fora do ISO vira entidade numérica
 - Upload: multipart montado à mão, porque o nome do arquivo não passa pelo middleware (vai sempre em ISO-8859-1) e o `FormData` do browser só produz UTF-8
 - Anotação em bloco: o campo é `anotacao`; com `descricao` o wssei respondia sucesso e gravava NULL
-- Pendente: as **buscas** (GET `filter`) com acento têm a mesma causa e não acham nada em servidor com PHP em ISO; algumas rotas do wssei 2.x usam `utf8_decode`, então a tabela de exceções é outra
-- Testes: `tests/test_charset_escrita.py`
+- **Buscas (GET)**: a query string passa pelo mesmo middleware → `_request` a codifica com a mesma sonda (`charset_sei.consulta`). Sonda indeterminada = segue em UTF-8 (na escrita, o padrão é ISO)
+- Os `utf8_decode` do filtro de contato/assunto/hipótese no wssei 2.x ficam em métodos `listar*` **só da API v1**: as rotas v2 não têm conversão extra
+- `/processo/tipo/listar` e `/documento/tipo/pesquisar` comparam o filtro no PHP (e na 3.0.5+ tipo de processo acentuado nunca casa) → filtro com acento é aplicado no cliente (`_pesquisar_tipos`; `start` ali é posição contada de 1)
+- `/processo/listar` e `/protocolomodelo/listar` **ignoram** `filter` (visto no código da 3.0.6)
+- Simular a ANTAQ num SEI local: `mbstring.internal_encoding=UTF-8`, mantendo `default_charset=ISO-8859-1` (com `default_charset=UTF-8` o próprio SEI devolve nomes corrompidos)
+- Testes: `tests/test_charset_escrita.py`, `tests/test_busca_acentos.py`
+
+### Alterar processo/documento: o wssei remonta o registro a partir do POST
+- O que não vai no corpo é **apagado**. `alterar_processo` reenvia especificação, assuntos, **interessados** e a **observação da unidade atual**; a tool converte `""` (campo omitido) em `None`
+- A unidade atual só vem em `IdUnidadeAtual` do `/autenticar` → `SEIClient.unidade_atual()` faz um login novo na hora (só quando há observação a preservar ou criar). `POST /observacao/` exige `unidade`; há uma observação por unidade e processo
+- Anotação: o wssei só aceita prioridade `S`/`N`; qualquer outro valor vira `N` em silêncio
+- **Pendente**: `sei_alterar_documento_interno` mudando só o nível de acesso apaga a descrição e a observação do documento (medido 22/12/2026, SEI 5.0.0 / wssei 3.0.6); o externo não foi medido
+- Testes: `tests/test_alterar_processo_observacao.py`
 
 ### Limitações conhecidas
 - **Cancelar/excluir DOCUMENTO não existe na API**: o mod-wssei (conferido no master, 3.x) não tem rota nem RN para isso — as únicas rotas "cancelar" são `/bloco/assinatura/{id}/disponibilizacao/cancelar` e `/processo/{protocolo}/cancelar/sobrestamento`. Uma minuta indesejada só sai pela interface web (ou pelo scraper, hoje inoperante por SSO). Não há como fechar esse ciclo de erro do agente sem mudança no módulo
