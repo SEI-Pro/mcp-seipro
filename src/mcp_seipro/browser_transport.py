@@ -37,12 +37,17 @@ import httpx
 logger = logging.getLogger(__name__)
 
 # fetch genérico executado DENTRO da página (mesmo IP/UA/TLS/cookies do browser).
-# Recebe url, method, headers, body (string ou null). Retorna status, headers e
+# Recebe url, method, headers, body (base64 ou null). Retorna status, headers e
 # o corpo em base64 (preserva binário e qualquer charset).
 _JS_FETCH = r"""
 async ([url, method, headers, body]) => {
   const opt = { method, headers: headers || {} };
-  if (body !== null && body !== undefined) opt.body = body;
+  if (body !== null && body !== undefined) {
+    const s = atob(body);
+    const arr = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) arr[i] = s.charCodeAt(i);
+    opt.body = arr;
+  }
   let r;
   try { r = await fetch(url, opt); }
   catch (e) { return { networkError: String(e) }; }
@@ -58,32 +63,6 @@ async ([url, method, headers, body]) => {
   return { status: r.status, headers: hdrs, b64: btoa(bin), redirected: r.redirected, url: r.url };
 }
 """
-
-# fetch multipart: monta FormData (campos + 1 arquivo) dentro da página.
-_JS_FETCH_MULTIPART = r"""
-async ([url, method, headers, fields, fileField, fileName, fileB64, fileType]) => {
-  const fd = new FormData();
-  for (const k in fields) fd.append(k, fields[k]);
-  const binStr = atob(fileB64);
-  const arr = new Uint8Array(binStr.length);
-  for (let i = 0; i < binStr.length; i++) arr[i] = binStr.charCodeAt(i);
-  fd.append(fileField, new Blob([arr], { type: fileType || 'application/octet-stream' }), fileName);
-  let r;
-  try { r = await fetch(url, { method, headers: headers || {}, body: fd }); }
-  catch (e) { return { networkError: String(e) }; }
-  const buf = await r.arrayBuffer();
-  const bytes = new Uint8Array(buf);
-  let bin = '';
-  const CH = 0x8000;
-  for (let i = 0; i < bytes.length; i += CH) {
-    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + CH));
-  }
-  const hdrs = {};
-  r.headers.forEach((v, k) => { hdrs[k] = v; });
-  return { status: r.status, headers: hdrs, b64: btoa(bin), redirected: r.redirected, url: r.url };
-}
-"""
-
 
 class BrowserClient:
     """Adaptador que fala a interface do httpx.AsyncClient, mas roteia tudo por
@@ -208,8 +187,8 @@ class BrowserClient:
         params: Any = None,
         data: Any = None,
         json: Any = None,
+        content: Optional[bytes] = None,
         headers: Optional[dict] = None,
-        files: Any = None,
         **_ignored: Any,
     ) -> httpx.Response:
         await self._ensure()
@@ -221,22 +200,23 @@ class BrowserClient:
         req_headers = dict(headers or {})
 
         async with self._lock:
-            if files:
-                result = await self._do_multipart(method, full_url, req_headers, data, files)
+            if content is not None:
+                body, ctype = content, None
             else:
                 body, ctype = self._encode_body(data, json)
-                if ctype and "content-type" not in {k.lower() for k in req_headers}:
-                    req_headers["Content-Type"] = ctype
-                result = await self._page.evaluate(_JS_FETCH, [full_url, method, req_headers, body])
+            if ctype and "content-type" not in {k.lower() for k in req_headers}:
+                req_headers["Content-Type"] = ctype
+            # base64: bytes em ISO-8859-1 e anexos não passam como string do JS
+            b64 = None if body is None else base64.b64encode(
+                body.encode() if isinstance(body, str) else body
+            ).decode()
+            result = await self._page.evaluate(_JS_FETCH, [full_url, method, req_headers, b64])
             # Retry uma vez se o WAF re-desafiar um fetch isolado.
             resp = self._build_response(method, full_url, result)
             if self._looks_challenge(resp):
                 logger.info("Browser transport: re-desafio do WAF; re-resolvendo sessão.")
                 await self._solve_challenge()
-                if files:
-                    result = await self._do_multipart(method, full_url, req_headers, data, files)
-                else:
-                    result = await self._page.evaluate(_JS_FETCH, [full_url, method, req_headers, body])
+                result = await self._page.evaluate(_JS_FETCH, [full_url, method, req_headers, b64])
                 resp = self._build_response(method, full_url, result)
         return resp
 
@@ -262,25 +242,6 @@ class BrowserClient:
         # dict -> urlencoded
         return urlencode({k: ("" if v is None else v) for k, v in data.items()}), \
             "application/x-www-form-urlencoded"
-
-    async def _do_multipart(self, method, url, headers, data, files) -> dict:
-        # files no formato httpx: {"anexo": (nome, fileobj[, content_type])}
-        field, spec = next(iter(files.items()))
-        if isinstance(spec, (tuple, list)):
-            file_name = spec[0]
-            file_obj = spec[1]
-            file_type = spec[2] if len(spec) > 2 else ""
-        else:
-            file_name, file_obj, file_type = "arquivo", spec, ""
-        raw = file_obj.read() if hasattr(file_obj, "read") else file_obj
-        if isinstance(raw, str):
-            raw = raw.encode()
-        file_b64 = base64.b64encode(raw).decode()
-        fields = {k: ("" if v is None else str(v)) for k, v in (data or {}).items()}
-        return await self._page.evaluate(
-            _JS_FETCH_MULTIPART,
-            [url, method, headers, fields, field, file_name, file_b64, file_type],
-        )
 
     @staticmethod
     def _build_response(method: str, url: str, result: dict) -> httpx.Response:

@@ -202,6 +202,16 @@ Funciona com qualquer instância SEI que tenha o módulo mod-wssei v2 instalado.
 - O MCP detecta o redirecionamento (`_redirecionamento_ao_sip` → `SEILoginBarradoNoSip`, `erro_origem: sei_2fa`): no `/login` vira 403 com a mensagem do SIP e **não conta** no limite de recusas. No browser-transport o `fetch()` seguiria o 302; `_build_response` devolve um 302 sintético quando `redirected` (nenhuma rota do wssei redireciona). Testes: `tests/test_login_2fa.py`
 - A interface SOAP nativa (`SeiWS`, 67 operações) não substitui: autentica o sistema cadastrado (sigla + identificação do serviço, IP/chave), não o usuário, e não tem assinatura, caixa do usuário, pesquisa, edição de seção nem conteúdo do documento (`consultarDocumento` dá metadados + `LinkAcesso`)
 
+### Acentos nas rotas de escrita (TJRR, dez/2026: "RelatÃ³rios")
+- O middleware do wssei converte o corpo com `mb_convert_encoding($item, 'ISO-8859-1')` **sem dizer a origem**: com o PHP em ISO-8859-1 (o que o manual do SEI manda) é operação nula, e o UTF-8 vai cru ao banco. Não era só a anotação: toda rota sem conversão explícita (andamento, marcador, bloco, acompanhamento, documento, sobrestamento, cargo do `/documento/assinar`)
+- **Cada servidor faz 0, 1 ou 2 conversões**: 0 = PHP em ISO; 1 = PHP em UTF-8 (**ANTAQ**, com wssei 3.0.2); 2 = PHP em UTF-8 com wssei 3.0.4+ (o `EncodingMiddleware` passou a ser registrado duas vezes). Nunca fixar uma codificação: o que conserta o TJRR quebra a ANTAQ
+- `charset_sei.py` + `SEIClient._conversoes_do_servidor`: sonda só de leitura (busca "ação" em `/serie/externo/pesquisar` com 0, 1 e 2 codificações), cache de 1 h, só quando há acento. `/processo/criar`, `/contato/criar` e o `cargo` das assinaturas em bloco (só 3.x) têm uma conversão explícita a mais. `login`/`senha`/`usuario` ficam intocados
+- Travessão, aspas curvas e reticências viram ASCII (o SEI descarta os bytes 0x80-0x9F em alguns campos); o resto fora do ISO vira entidade numérica
+- Upload: multipart montado à mão, porque o nome do arquivo não passa pelo middleware (vai sempre em ISO-8859-1) e o `FormData` do browser só produz UTF-8
+- Anotação em bloco: o campo é `anotacao`; com `descricao` o wssei respondia sucesso e gravava NULL
+- Pendente: as **buscas** (GET `filter`) com acento têm a mesma causa e não acham nada em servidor com PHP em ISO; algumas rotas do wssei 2.x usam `utf8_decode`, então a tabela de exceções é outra
+- Testes: `tests/test_charset_escrita.py`
+
 ### Limitações conhecidas
 - **Cancelar/excluir DOCUMENTO não existe na API**: o mod-wssei (conferido no master, 3.x) não tem rota nem RN para isso — as únicas rotas "cancelar" são `/bloco/assinatura/{id}/disponibilizacao/cancelar` e `/processo/{protocolo}/cancelar/sobrestamento`. Uma minuta indesejada só sai pela interface web (ou pelo scraper, hoje inoperante por SSO). Não há como fechar esse ciclo de erro do agente sem mudança no módulo
 - Cancelar assinatura: a função `DocumentoRN::cancelarAssinaturaInternoControlado` existe no core SEI (linha 4026) mas NÃO está exposta na API REST

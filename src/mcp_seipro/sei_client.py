@@ -9,10 +9,11 @@ import os
 import re
 import time
 from typing import Any, Optional
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 import httpx
 
+from mcp_seipro import charset_sei
 from mcp_seipro.pesquisa import casa_usuario, documento_do_item, normalizar_texto
 
 logger = logging.getLogger(__name__)
@@ -659,8 +660,53 @@ class SEIClient:
             logger.info("Token recusado (%s), re-autenticando uma vez...", resp.status_code)
             await self._autenticar_sem_trava()
 
+    async def _conversoes_do_servidor(self) -> int:
+        """Quantas vezes o middleware do wssei converte o texto de UTF-8 para ISO.
+
+        0, 1 ou 2, conforme o PHP e a versão do wssei (ver charset_sei). Sonda só
+        de leitura: procura "ação" nos tipos de documento externo com 0, 1 e 2
+        codificações UTF-8; a que acha algo é a que chega certa ao banco. Vale
+        1 h por cliente e só roda quando há acento a enviar.
+        """
+        cached = self._cache_get("conversoes_do_servidor")
+        if cached is not None:
+            return cached
+        for n in range(3):
+            termo = quote(charset_sei.codificar("ação", n))
+            try:
+                resp = await self._request(
+                    "GET", f"/serie/externo/pesquisar?limit=1&start=0&filter={termo}"
+                )
+                achou = bool(resp.json().get("data"))
+            except (httpx.HTTPStatusError, ValueError, AttributeError) as e:
+                logger.warning("Sonda de charset do SEI falhou: %s", e)
+                break
+            if achou:
+                self._cache_set("conversoes_do_servidor", n)
+                return n
+        logger.warning(
+            "Charset do SEI não determinado; usando ISO-8859-1, o padrão do manual do SEI."
+        )
+        return 0
+
+    async def _codificar_campos(self, path: str, data: dict) -> dict:
+        """Deixa os textos acentuados de `data` na codificação que a rota espera."""
+        major = None
+        if charset_sei.depende_da_versao(path) and not str(data.get("cargo", "")).isascii():
+            try:
+                major = int(str((await self.versao()).get("wssei")).split(".")[0])
+            except ValueError:
+                logger.warning("Versão do wssei não identificada; supondo 3.x.")
+        return charset_sei.codificar_campos(
+            path, data, await self._conversoes_do_servidor(), major
+        )
+
     async def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
         """Faz request com re-autenticação automática em caso de 401/403."""
+        if charset_sei.precisa_codificar(kwargs.get("data")):
+            campos = await self._codificar_campos(path, kwargs.pop("data"))
+            kwargs["content"] = charset_sei.formulario(campos)
+            kwargs.setdefault("headers", {})["Content-Type"] = "application/x-www-form-urlencoded"
         headers = await self._get_headers()
         kwargs.setdefault("headers", {}).update(headers)
         resp = await self._client.request(method, f"{self.base_url}{path}", **kwargs)
@@ -1704,7 +1750,12 @@ class SEIClient:
 
         payload = {
             "idTipoProcesso": proc.get("tipoProcesso", ""),
-            "especificacao": especificacao if especificacao is not None else proc.get("especificacao", ""),
+            "especificacao": (
+                especificacao if especificacao is not None
+                # o wssei devolve o texto com htmlspecialchars; reenviá-lo assim
+                # gravaria "&quot;" no lugar de aspas
+                else html_lib.unescape(proc.get("especificacao") or "")
+            ),
             "nivelAcesso": na,
             "idHipoteseLegal": hl,
             "grauSigilo": proc.get("grauSigilo", ""),
@@ -2366,7 +2417,7 @@ class SEIClient:
         """
         resp = await self._request(
             "POST", "/bloco/interno/anotacao/cadastrar",
-            data={"bloco": id_bloco, "protocolo": protocolo, "descricao": descricao},
+            data={"bloco": id_bloco, "protocolo": protocolo, "anotacao": descricao},
         )
         data = resp.json()
         if not data.get("sucesso"):
@@ -2381,7 +2432,7 @@ class SEIClient:
         """
         resp = await self._request(
             "POST", "/bloco/interno/anotacao/alterar",
-            data={"bloco": id_bloco, "protocolo": protocolo, "descricao": descricao},
+            data={"bloco": id_bloco, "protocolo": protocolo, "anotacao": descricao},
         )
         data = resp.json()
         if not data.get("sucesso"):
@@ -2547,7 +2598,7 @@ class SEIClient:
         """
         resp = await self._request(
             "POST", "/bloco/assinatura/anotacao/cadastrar",
-            data={"bloco": id_bloco, "documento": documento, "descricao": descricao},
+            data={"bloco": id_bloco, "documento": documento, "anotacao": descricao},
         )
         data = resp.json()
         if not data.get("sucesso"):
@@ -2562,7 +2613,7 @@ class SEIClient:
         """
         resp = await self._request(
             "POST", "/bloco/assinatura/anotacao/alterar",
-            data={"bloco": id_bloco, "documento": documento, "descricao": descricao},
+            data={"bloco": id_bloco, "documento": documento, "anotacao": descricao},
         )
         data = resp.json()
         if not data.get("sucesso"):
@@ -2607,16 +2658,16 @@ class SEIClient:
         `arquivo` é (nome, bytes). Mantém os bytes em memória para poder repetir
         a requisição após re-autenticar (um file object já teria sido consumido).
         """
-        import io
-
         nome, conteudo = arquivo
         url = f"{self.base_url}{path}"
+        if charset_sei.precisa_codificar(data):
+            data = await self._codificar_campos(path, data)
+        corpo, tipo = charset_sei.multipart(data, "anexo", nome, conteudo)
 
         async def _enviar() -> tuple[Optional[str], httpx.Response]:
             headers = await self._get_headers()
             return headers.get("token"), await self._client.post(
-                url, headers=headers, data=data,
-                files={"anexo": (nome, io.BytesIO(conteudo))},
+                url, headers={**headers, "Content-Type": tipo}, content=corpo,
             )
 
         token_usado, resp = await _enviar()
