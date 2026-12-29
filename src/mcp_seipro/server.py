@@ -120,6 +120,20 @@ def _get_client(ctx: Context) -> SEIClient:
     raise ValueError("SEIClient nao configurado. Verifique as variaveis de ambiente.")
 
 
+async def _nome_hipotese(client: SEIClient, hipotese: str | None) -> str | None:
+    """Nome da hipótese legal quando o SEI devolveu só o id (caso do processo).
+
+    O nome só enriquece o aviso: se não der para obtê-lo, fica o código.
+    """
+    if not hipotese or not hipotese.isdigit():
+        return hipotese
+    try:
+        return (await client.nomes_hipoteses_legais()).get(hipotese) or hipotese
+    except Exception as e:  # noqa: BLE001
+        logger.warning("Nome da hipótese legal %s não obtido: %s", hipotese, e)
+        return hipotese
+
+
 def _anuencia_restritos() -> bool:
     """Anuência única para restritos dada na tela de login desta sessão OAuth.
 
@@ -399,6 +413,7 @@ async def _aplicar_gate_documento(
 
     if not access_control.precisa_disclaimer(nivel):
         return ("liberar", None, "")
+    hipotese = await _nome_hipotese(client, hipotese)
 
     previa = access_control.autorizacao_previa(nivel, _anuencia_restritos())
     if confirmou or previa:
@@ -721,7 +736,7 @@ async def sei_consultar_processo(protocolo_formatado: str, ctx: Context) -> Cons
         nivel, hipotese = access_control.extrair_nivel(merged)
         if access_control.precisa_disclaimer(nivel):
             merged["_aviso_acesso"] = access_control.construir_disclaimer_acompanhante(
-                nivel, hipotese,
+                nivel, await _nome_hipotese(client, hipotese),
                 alvo={"tipo": "processo", "protocolo": protocolo_formatado},
                 autorizado=access_control.autorizacao_previa(nivel, _anuencia_restritos()),
             )
@@ -816,8 +831,10 @@ async def sei_listar_documentos(
       cada item o campo `bruto` com o payload completo da wssei — grande o
       bastante para estourar a janela de contexto em processos volumosos.
 
-    A resposta traz `total` (do servidor), `retornados` e `truncado`. Para ler o
-    conteúdo de um documento, use sei_ler_documento com o `id`. A listagem não
+    A resposta traz `total` (do servidor), `retornados` e `tem_proxima` (true se
+    faltam documentos: continue com offset + retornados). `truncado` só indica o
+    teto de leitura em processos enormes. Para ler o conteúdo de um documento,
+    use sei_ler_documento com o `id`. A listagem não
     inclui data — ela vem de sei_consultar_documento_interno (`dataElaboracao`).
 
     Sempre via REST, mesmo com SEI_WEB_SCRAPER=1 (a árvore pelo scraper web
@@ -854,6 +871,7 @@ async def sei_listar_documentos(
             "retornados": len(recorte),
             "offset": offset,
             "ordem": ordem,
+            "tem_proxima": offset + len(recorte) < total,
             "truncado": truncado,
             "documentos": documentos,
         }
@@ -3873,7 +3891,7 @@ async def sei_consultar_documento_externo(
         nivel, hipotese = access_control.extrair_nivel(result)
         if access_control.precisa_disclaimer(nivel):
             result["_aviso_acesso"] = access_control.construir_disclaimer_acompanhante(
-                nivel, hipotese,
+                nivel, await _nome_hipotese(client, hipotese),
                 alvo={"tipo": "documento", "id": str(id_documento), "tipo_documento": "X"},
                 autorizado=access_control.autorizacao_previa(nivel, _anuencia_restritos()),
             )

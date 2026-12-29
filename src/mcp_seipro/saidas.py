@@ -116,7 +116,11 @@ class ListaDocumentos(_Saida):
     retornados: int
     offset: int
     ordem: Literal["asc", "desc"]
-    truncado: bool = Field(description="true se o processo passou do teto de páginas lidas")
+    tem_proxima: bool = Field(
+        description="true se há mais documentos depois destes; siga com offset + retornados")
+    truncado: bool = Field(
+        description="true se o processo passou do teto de páginas lidas do SEI; não diz se a "
+                    "lista está completa (ver tem_proxima)")
     documentos: list[DocumentoResumido]
 
 

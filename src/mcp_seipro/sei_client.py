@@ -1885,6 +1885,16 @@ class SEIClient:
             raise Exception(f"Erro ao pesquisar hipóteses legais: {data.get('mensagem')}")
         return self._paginated(data, "hipoteses", data.get("data", []), start, limit)
 
+    async def nomes_hipoteses_legais(self) -> dict[str, str]:
+        """{id: nome} das hipóteses legais do órgão (cache de 1 hora)."""
+        nomes = self._cache_get("nomes_hipoteses_legais")
+        if nomes is None:
+            dados = await self.pesquisar_hipoteses_legais(limit=500)
+            nomes = {str(h.get("id")): " ".join(str(h.get("nome") or "").split())
+                     for h in dados["hipoteses"]}
+            self._cache_set("nomes_hipoteses_legais", nomes)
+        return nomes
+
     async def pesquisar_tipos_processo(
         self, filtro: str = "", favoritos: str = "", limit: int = 50, start: int = 0
     ) -> dict:

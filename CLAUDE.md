@@ -135,7 +135,7 @@ Funciona com qualquer instância SEI que tenha o módulo mod-wssei v2 instalado.
 
 ### `sei_listar_documentos`: ordem, paginação e list view
 - A listagem do wssei é sempre ASC por sequência e **sem parâmetro de ordem** (`setOrdNumSequencia(ASC)`); `start` é PÁGINA. Para `ordem='desc'` ou offset alto, o cliente pagina o processo inteiro (`listar_documentos_todos`, teto de 25 páginas) e ordena client-side
-- A resposta do wssei traz `total` (`getNumTotalRegistros`) — exposto como `total`, com `retornados`/`truncado`
+- A resposta do wssei traz `total` (`getNumTotalRegistros`) — exposto como `total`, com `retornados`/`tem_proxima` (faltam documentos depois do recorte) e `truncado` (só o teto de 25 páginas lidas)
 - `resumido=True` (padrão) → id, protocoloFormatado, tipo, tipo_documento, unidade, nome, assinado, cancelado, acesso. O bruto (`resumido=False`) estoura a janela em processos grandes. **Não há data na listagem** — o wssei não a devolve nesse endpoint; use `sei_consultar_documento_interno` (campo `dataElaboracao`)
 
 ### Upload de documento externo por base64
@@ -180,6 +180,7 @@ Funciona com qualquer instância SEI que tenha o módulo mod-wssei v2 instalado.
 - Três caminhos: caixa opcional no `/login` (sessão OAuth, **só nível 1**), `confirmar_acesso_restrito=true` (uma leitura) e `SEI_PERMITIR_RESTRITOS` (servidor inteiro, níveis 1 e 2; para instalação local, exposta no `manifest.json`)
 - A caixa vira `anuencia_restritos` no payload do token, **fora de `sei`** (aquele dict vira kwargs do SEIClient); o refresh preserva. Token sem o campo = sem anuência. Nenhuma tool a concede
 - Com autorização prévia, o `_aviso_acesso` sai compacto (sem `riscos` nem instrução): o texto longo manda pedir consentimento, e o modelo perguntaria de novo
+- `/processo/consultar` devolve só o **id** da hipótese legal (o documento traz o nome): `_nome_hipotese` troca pelo nome no aviso, com a lista cacheada 1 h; o campo `hipoteseLegal` segue com o id, que a escrita usa
 - Vale o nível do **documento**: a consulta do wssei não traz o nível do processo. Testes: `tests/test_anuencia_restritos.py`
 
 ### Segurança do modo HTTP (OAuth, deploy remoto)

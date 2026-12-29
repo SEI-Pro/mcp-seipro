@@ -108,6 +108,9 @@ class _FakeSEI:
     async def consultar_processo_completo(self, protocolo):
         return dict(CONSULTA_REAL)
 
+    async def nomes_hipoteses_legais(self):
+        return {"63": "Documento preparatório"}
+
     async def consultar_processo(self, protocolo):
         return {"IdProcedimento": "683589"}
 
@@ -222,6 +225,8 @@ def test_consultar_processo_preserva_campos_e_aviso():
     assert sc["interessados"][0]["id"] == "100007336"
     assert sc["assuntos"][0]["codigo"] == "010"
     assert sc["_aviso_acesso"]["nivel_acesso"] == "1"
+    assert sc["_aviso_acesso"]["hipotese_legal"] == "Documento preparatório"
+    assert sc["hipoteseLegal"] == "63", "o campo do SEI segue com o id, usado na escrita"
     assert sc["campoNovoDaWssei"] == {"qualquer": "coisa"}, "campo extra não pode sumir"
 
 

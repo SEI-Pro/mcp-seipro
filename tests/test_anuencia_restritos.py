@@ -21,6 +21,7 @@ from mcp.server.auth.provider import AccessToken  # noqa: E402
 import mcp_seipro.auth as auth  # noqa: E402
 import mcp_seipro.server as srv  # noqa: E402
 from mcp_seipro import access_control as ac  # noqa: E402
+from mcp_seipro.sei_client import SEIClient  # noqa: E402
 from sei_simulado import SENHA_CERTA, creds  # noqa: E402
 from test_login_confere_senha import (  # noqa: E402,F401
     SENHA_ERRADA, _app, _estado, _pendente, sei,
@@ -146,6 +147,36 @@ def test_aviso_autorizado_nao_manda_pedir_consentimento():
     assert "Restrito" in cabecalho and "63" in cabecalho
     assert ac.prefixar_texto(aviso, "corpo").count("\n") == 2
     assert "Riscos" not in ac.envelopar_html(aviso, "<p>corpo</p>")
+
+
+class _SEIHipoteses(SEIClient):
+    """Só a rota de hipóteses legais, contando as requisições."""
+
+    def __init__(self, falha=False):
+        self._cache, self._cache_ttl, self.pedidos, self.falha = {}, 3600.0, 0, falha
+
+    async def _request(self, metodo, rota, **k):
+        self.pedidos += 1
+        if self.falha:
+            raise RuntimeError("SEI fora")
+        dados = [{"id": 63, "nome": "Documento preparatório"},
+                 {"id": "84", "nome": "Documento preparatório\t(S)"}]
+        return type("R", (), {"json": lambda _: {"sucesso": True, "data": dados}})()
+
+
+def test_codigo_da_hipotese_vira_nome():
+    """/processo/consultar devolve só o id da hipótese; documento já traz o nome."""
+    async def rodar():
+        cli = _SEIHipoteses()
+        assert await srv._nome_hipotese(cli, "63") == "Documento preparatório"
+        assert await srv._nome_hipotese(cli, "84") == "Documento preparatório (S)"
+        assert cli.pedidos == 1, "a lista é cacheada"
+        assert await srv._nome_hipotese(cli, "999") == "999", "desconhecido fica o código"
+        assert await srv._nome_hipotese(cli, "Informação pessoal") == "Informação pessoal"
+        assert await srv._nome_hipotese(cli, None) is None
+        assert cli.pedidos == 1
+        assert await srv._nome_hipotese(_SEIHipoteses(falha=True), "63") == "63"
+    asyncio.run(rodar())
 
 
 def test_bloqueio_de_restrito_conta_que_ha_anuencia_unica():

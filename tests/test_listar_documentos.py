@@ -105,6 +105,19 @@ def test_offset_em_itens():
     assert res["offset"] == 3
 
 
+def test_tem_proxima_diz_se_faltam_documentos_na_resposta():
+    """`truncado` só fala do teto de leitura; 40 de 143 vinha com truncado=false
+    e nada na resposta dizia que a lista estava incompleta."""
+    for ordem in ("asc", "desc"):
+        res = _run(_FakeClient(total=143), ordem=ordem, limite=40)
+        assert res["tem_proxima"] is True and res["truncado"] is False
+        res = _run(_FakeClient(total=143), ordem=ordem, limite=40, offset=120)
+        assert res["retornados"] == 23 and res["tem_proxima"] is False
+        res = _run(_FakeClient(total=143), ordem=ordem, limite=143)
+        assert res["tem_proxima"] is False
+    assert _run(_FakeClient(total=0))["tem_proxima"] is False
+
+
 def test_resumido_enxuga_o_payload():
     cli = _FakeClient()
     resumido = _run(cli, limite=1)
