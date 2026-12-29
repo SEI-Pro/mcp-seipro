@@ -5,8 +5,12 @@ classificados como restritos (nivelAcesso=1) ou sigilosos (nivelAcesso=2)
 podem conter dados pessoais (LGPD), informação preparatória/pessoal
 protegida pela LAI, ou conteúdo sob sigilo funcional. Antes de entregar
 esse conteúdo bruto ao cliente LLM, o MCP exige consentimento explícito
-do usuário — via parâmetro `confirmar_acesso_restrito=true` ou via
-variável de ambiente `SEI_PERMITIR_RESTRITOS=true`.
+do usuário, por um destes caminhos:
+
+- anuência única na tela de login OAuth (só restritos; vale para a sessão);
+- parâmetro `confirmar_acesso_restrito=true` (uma leitura);
+- variável de ambiente `SEI_PERMITIR_RESTRITOS=true` (restritos e sigilosos,
+  para o processo inteiro do servidor).
 """
 
 from __future__ import annotations
@@ -48,6 +52,17 @@ def env_permite_restritos() -> bool:
     return raw in ("1", "true", "yes", "sim")
 
 
+def autorizacao_previa(nivel_acesso, anuencia: bool) -> bool:
+    """True se o usuário já autorizou este nível antes da chamada.
+
+    `anuencia` é a caixa da tela de login, que fala só em restritos: sigiloso
+    fica de fora. A variável de ambiente cobre os dois.
+    """
+    if env_permite_restritos():
+        return True
+    return anuencia and normalizar_nivel(nivel_acesso) == RESTRITO
+
+
 _RISCOS = [
     "LGPD (Lei 13.709/2018): pode conter dados pessoais ou sensíveis cuja "
     "exposição exige base legal específica.",
@@ -73,6 +88,13 @@ _COMO_LIBERAR = [
     "O modelo NÃO deve presumir consentimento nem inferir autorização "
     "de pedidos genéricos como 'lê esse documento'.",
 ]
+
+_COMO_LIBERAR_RESTRITOS = (
+    "Para não confirmar documento a documento, o usuário pode autorizar a "
+    "leitura de restritos uma única vez: no conector remoto, reconectando e "
+    "marcando a caixa de anuência na tela de login; na extensão local, "
+    "ligando a opção correspondente nas configurações."
+)
 
 _NAO_E_ERRO_TECNICO = (
     "Esta resposta NÃO é falha técnica do SEI, NÃO é erro de permissão "
@@ -149,7 +171,8 @@ def construir_aviso_bloqueio(
         ),
         "consentimento_necessario": True,
         **base,
-        "como_liberar": list(_COMO_LIBERAR),
+        "como_liberar": _COMO_LIBERAR
+        + ([_COMO_LIBERAR_RESTRITOS] if nivel == RESTRITO else []),
     }
     return aviso
 
@@ -158,13 +181,30 @@ def construir_disclaimer_acompanhante(
     nivel: str,
     hipotese_legal: str | None,
     alvo: dict,
+    autorizado: bool = False,
 ) -> dict:
     """Disclaimer informativo anexado ao conteúdo quando ele É liberado.
 
     Usado tanto após consentimento (acompanha conteúdo bruto) quanto em
     respostas de metadados (`_aviso_acesso` em sei_consultar_processo,
     sei_consultar_documento_externo, etc).
+
+    `autorizado`: o usuário já deu anuência prévia (ver autorizacao_previa). O
+    aviso vira só a classificação: repetir os riscos e a instrução de pedir
+    consentimento faria o modelo perguntar de novo o que já foi respondido.
     """
+    if autorizado:
+        rotulo = ROTULOS.get(nivel, "Restrito")
+        hipotese = f", hipótese legal {hipotese_legal}" if hipotese_legal else ""
+        return {
+            "tipo_resposta": "aviso_classificacao_informativo",
+            "mensagem": f"Acesso {rotulo} no SEI{hipotese}. Leitura já autorizada pelo usuário.",
+            "nivel_acesso": nivel,
+            "rotulo_nivel": rotulo,
+            "hipotese_legal": hipotese_legal or None,
+            "alvo": alvo,
+            "consentimento_necessario": False,
+        }
     base = _bloco_base(nivel, hipotese_legal, alvo)
     aviso = {
         "tipo_resposta": "aviso_classificacao_informativo",
@@ -207,6 +247,8 @@ def avaliar_acesso(
 
 def prefixar_markdown(disclaimer: dict, conteudo: str) -> str:
     """Insere bloco de citação Markdown com o disclaimer antes do conteúdo."""
+    if "riscos" not in disclaimer:  # anuência prévia: só a classificação
+        return f"> {disclaimer['mensagem']}\n\n{conteudo}"
     linhas = [
         f"> **{disclaimer['mensagem']}**",
         ">",
@@ -223,6 +265,8 @@ def prefixar_markdown(disclaimer: dict, conteudo: str) -> str:
 
 def prefixar_texto(disclaimer: dict, conteudo: str) -> str:
     """Insere bloco em texto plano com o disclaimer antes do conteúdo."""
+    if "riscos" not in disclaimer:
+        return f"AVISO: {disclaimer['mensagem']}\n\n{conteudo}"
     linhas = [
         "=" * 70,
         f"AVISO: {disclaimer['mensagem']}",
@@ -239,6 +283,8 @@ def prefixar_texto(disclaimer: dict, conteudo: str) -> str:
 
 def envelopar_html(disclaimer: dict, conteudo: str) -> str:
     """Insere <aside> com o disclaimer antes do HTML."""
+    if "riscos" not in disclaimer:
+        return f"<aside><p>{disclaimer['mensagem']}</p></aside>{conteudo}"
     riscos_html = "".join(f"<li>{r}</li>" for r in disclaimer["riscos"])
     hl = disclaimer.get("hipotese_legal")
     hl_html = f"<p><strong>Hipótese legal:</strong> {hl}</p>" if hl else ""

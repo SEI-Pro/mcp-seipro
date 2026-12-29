@@ -29,7 +29,8 @@
         "SEI_USUARIO": "${user_config.sei_usuario}",
         "SEI_SENHA": "${user_config.sei_senha}",
         "SEI_ORGAO": "${user_config.sei_orgao}",
-        "SEI_VERIFY_SSL": "${user_config.sei_verify_ssl}"
+        "SEI_VERIFY_SSL": "${user_config.sei_verify_ssl}",
+        "SEI_PERMITIR_RESTRITOS": "${user_config.sei_permitir_restritos}"
       }
     }
   },
@@ -65,6 +66,13 @@
       "title": "Verificar SSL",
       "description": "Verificar certificado SSL (true ou false)",
       "default": "true",
+      "required": false
+    },
+    "sei_permitir_restritos": {
+      "type": "boolean",
+      "title": "Ler documentos restritos e sigilosos sem confirmar",
+      "description": "Autoriza de uma vez a leitura de documentos restritos e sigilosos, sem confirmacao a cada documento. O conteudo vai para o provedor do assistente de IA e pode ter dados pessoais ou informacao protegida (LGPD e LAI)",
+      "default": false,
       "required": false
     }
   },

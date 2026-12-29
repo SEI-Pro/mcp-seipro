@@ -53,7 +53,7 @@ O servidor lê e escreve no SEI apenas o que as ferramentas acionadas exigem. Is
 
 - **Trânsito:** o conteúdo vai do SEI ao servidor e do servidor ao assistente de IA, sem ser gravado. Arquivos enviados ao SEI (upload) também passam só pela memória.
 - **Cache:** listas de apoio (tipos de processo, unidades do usuário, marcadores) ficam na memória por até 1 hora, para evitar consultas repetidas.
-- **Documentos restritos e sigilosos:** o servidor não entrega o conteúdo bruto de documento com nível de acesso restrito ou sigiloso sem confirmação explícita do usuário. O mecanismo está descrito na seção [Privacidade e dados restritos](README.md#privacidade-e-dados-restritos) do README.
+- **Documentos restritos e sigilosos:** o servidor não entrega o conteúdo bruto de documento com nível de acesso restrito ou sigiloso sem autorização explícita do usuário. Para restritos, a autorização pode ser dada a cada documento ou uma única vez, em uma caixa opcional da tela de login; a escolha fica criptografada no token e vale até o próximo login. Sigilosos pedem confirmação a cada leitura. Na instalação local, uma opção de configuração libera os dois níveis. O mecanismo está descrito na seção [Privacidade e dados restritos](README.md#privacidade-e-dados-restritos) do README.
 - **Autoria:** toda ação de escrita (criar, editar, assinar, enviar) fica registrada no próprio SEI em nome do usuário autenticado, como qualquer ação feita pela interface do SEI.
 
 ### 3.3 Registros técnicos (logs)

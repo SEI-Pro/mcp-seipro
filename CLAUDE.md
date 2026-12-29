@@ -176,6 +176,12 @@ Funciona com qualquer instância SEI que tenha o módulo mod-wssei v2 instalado.
 - Causa: o arquivo de config do módulo (`<raiz>/sei/config/mod-wssei/ConfiguracaoMdWSSEI.php`) não foi recriado na migração — não é versionado (`.gitignore` do pengovbr/mod-wssei), é criado copiando `ConfiguracaoMdWSSEI.exemplo.php` (passo 6 do `docs/INSTALACAO.md`)
 - Ocorria ANTES de validar credenciais → "falha com qualquer credencial". Corrigido pela TI da ANTAQ (arquivo recriado). Mantido aqui como referência caso reincida após updates do módulo
 
+### Anuência para ler restritos (`access_control.py`)
+- Três caminhos: caixa opcional no `/login` (sessão OAuth, **só nível 1**), `confirmar_acesso_restrito=true` (uma leitura) e `SEI_PERMITIR_RESTRITOS` (servidor inteiro, níveis 1 e 2; para instalação local, exposta no `manifest.json`)
+- A caixa vira `anuencia_restritos` no payload do token, **fora de `sei`** (aquele dict vira kwargs do SEIClient); o refresh preserva. Token sem o campo = sem anuência. Nenhuma tool a concede
+- Com autorização prévia, o `_aviso_acesso` sai compacto (sem `riscos` nem instrução): o texto longo manda pedir consentimento, e o modelo perguntaria de novo
+- Vale o nível do **documento**: a consulta do wssei não traz o nível do processo. Testes: `tests/test_anuencia_restritos.py`
+
 ### Segurança do modo HTTP (OAuth, deploy remoto)
 - `auth.py`: tokens são **AES-256-GCM** (`s2.` + nonce‖ciphertext, chave via HKDF de `JWT_SECRET`), não mais base64+HMAC — a senha ficava legível no token. `JWT_SECRET` < 32 bytes → servidor não sobe
 - Access 1 h, refresh 14 d **rotativo** (reuso fora de 30 s revoga a sessão inteira), teto de sessão 30 d. `/revoke` derruba a sessão (`sid`). Estado de revogação é **em memória** (restart esquece)

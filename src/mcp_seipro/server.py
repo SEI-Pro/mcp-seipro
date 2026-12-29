@@ -120,6 +120,21 @@ def _get_client(ctx: Context) -> SEIClient:
     raise ValueError("SEIClient nao configurado. Verifique as variaveis de ambiente.")
 
 
+def _anuencia_restritos() -> bool:
+    """Anuência única para restritos dada na tela de login desta sessão OAuth.
+
+    Lida do token a cada chamada, nunca guardada no SEIClient. Em modo local
+    não há login OAuth: lá vale SEI_PERMITIR_RESTRITOS (access_control).
+    """
+    if not _http_mode:
+        return False
+    from mcp.server.auth.middleware.auth_context import get_access_token
+    from mcp_seipro.auth import get_anuencia_from_token
+
+    access_token = get_access_token()
+    return bool(access_token) and get_anuencia_from_token(access_token.token)
+
+
 def _web_scraper_enabled() -> bool:
     """Indica se o scraper web (SEIWebClient) deve ser usado nas tools híbridas.
 
@@ -385,10 +400,12 @@ async def _aplicar_gate_documento(
     if not access_control.precisa_disclaimer(nivel):
         return ("liberar", None, "")
 
-    if confirmou or access_control.env_permite_restritos():
+    previa = access_control.autorizacao_previa(nivel, _anuencia_restritos())
+    if confirmou or previa:
         return (
             "liberar",
-            access_control.construir_disclaimer_acompanhante(nivel, hipotese, alvo),
+            access_control.construir_disclaimer_acompanhante(
+                nivel, hipotese, alvo, autorizado=previa),
             "",
         )
 
@@ -706,6 +723,7 @@ async def sei_consultar_processo(protocolo_formatado: str, ctx: Context) -> Cons
             merged["_aviso_acesso"] = access_control.construir_disclaimer_acompanhante(
                 nivel, hipotese,
                 alvo={"tipo": "processo", "protocolo": protocolo_formatado},
+                autorizado=access_control.autorizacao_previa(nivel, _anuencia_restritos()),
             )
 
         if "IdProcedimento" not in merged:
@@ -1306,6 +1324,8 @@ async def sei_ler_documento(
       genéricos como "lê esse documento" NÃO constituem consentimento.
       Se o gate bloquear, encaminhe os riscos ao usuário e aguarde decisão
       explícita — não tente caminhos alternativos para obter o conteúdo.
+      Se o usuário já deu a anuência única (tela de login ou configuração
+      local), o conteúdo vem direto, sem esta flag: basta chamar a tool.
 
     PDFs escaneados são processados via OCR automaticamente (externo sai em
     markdown ou texto; formato='html' num externo devolve texto).
@@ -1430,6 +1450,8 @@ async def sei_baixar_anexo(
     em mensagem própria após ler o aviso de riscos, declarar expressamente
     que autoriza o acesso. Se o gate bloquear, encaminhe os riscos ao
     usuário e aguarde decisão explícita — não tente caminhos alternativos.
+    Se o usuário já deu a anuência única (tela de login ou configuração
+    local), o conteúdo vem direto, sem esta flag: basta chamar a tool.
     """
     try:
         client = _get_client(ctx)
@@ -3853,6 +3875,7 @@ async def sei_consultar_documento_externo(
             result["_aviso_acesso"] = access_control.construir_disclaimer_acompanhante(
                 nivel, hipotese,
                 alvo={"tipo": "documento", "id": str(id_documento), "tipo_documento": "X"},
+                autorizado=access_control.autorizacao_previa(nivel, _anuencia_restritos()),
             )
         return _json(result)
     except Exception as e:

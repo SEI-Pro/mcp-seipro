@@ -29,6 +29,10 @@ fora → 503, sem código; endereço do SEI que redireciona → 400 com o endere
 novo no formulário (o login não segue redirecionamento). Senha errada repetida
 bloqueia a conta no SEI.
 
+A tela de login tem uma caixa opcional de anuência para ler documentos
+restritos sem confirmar um a um (access_control.py). A escolha vai no token,
+ao lado das credenciais, e vale até o próximo login com senha.
+
 Os clientes OAuth (registro dinâmico) também são selados: o client_id carrega
 os metadados do cliente criptografados, então o registro sobrevive a restart
 sem banco — sem isso, o refresh falharia após cada deploy.
@@ -405,6 +409,7 @@ class SEIProOAuthProvider:
             scopes=authorization_code.scopes,
             sid=secrets.token_urlsafe(16),
             auth_time=time.time(),
+            anuencia_restritos=data.get("anuencia_restritos") is True,
         )
 
     # -- Refresh --
@@ -456,6 +461,7 @@ class SEIProOAuthProvider:
             scopes=scopes or payload.get("scopes", []),
             sid=payload["sid"],
             auth_time=auth_time,
+            anuencia_restritos=payload.get("anuencia_restritos") is True,
         )
 
     # -- Token verification --
@@ -479,11 +485,14 @@ class SEIProOAuthProvider:
             _revogar_sessao(payload.get("sid", ""))
 
 
-def _emitir(sei: dict, client_id: str, scopes: list[str], sid: str, auth_time: float) -> OAuthToken:
+def _emitir(sei: dict, client_id: str, scopes: list[str], sid: str, auth_time: float,
+            anuencia_restritos: bool = False) -> OAuthToken:
     agora = time.time()
     base = {
         "sub": sei.get("sei_usuario", ""),
         "sei": sei,
+        # Fora de `sei`: aquele dict vira kwargs do SEIClient.
+        "anuencia_restritos": anuencia_restritos,
         "client_id": client_id,
         "scopes": scopes,
         "sid": sid,
@@ -573,6 +582,7 @@ _LOGIN_HTML = """<!DOCTYPE html>
            background: #3b82f6; color: #fff; font-size: 1rem; cursor: pointer;
            font-weight: 600; }
   button:hover { background: #2563eb; }
+  .nota { color: #94a3b8; font-size: .75rem; line-height: 1.45; margin: 0 0 1.25rem 1.35rem; }
   .help { color: #64748b; font-size: .75rem; text-align: center; margin-top: 1rem; }
   .help a { color: #94a3b8; }
 </style>
@@ -599,6 +609,11 @@ _LOGIN_HTML = """<!DOCTYPE html>
     <input type="checkbox" name="sei_verify_ssl" value="false" style="width:auto; margin:0;">
     <span>Desabilitar verifica&#231;&#227;o SSL (certificado autoassinado)</span>
   </label>
+  <label style="display:flex; align-items:flex-start; gap:.5rem; margin-bottom:.35rem; cursor:pointer;">
+    <input type="checkbox" name="anuencia_restritos" value="true" style="width:auto; margin:.15rem 0 0;"{anuencia_marcada}>
+    <span>Autorizo a leitura de documentos <strong>restritos</strong> sem confirmar um a um (opcional)</span>
+  </label>
+  <p class="nota">O conte&#250;do vai para o provedor do assistente de IA e pode ter dados pessoais ou informa&#231;&#227;o protegida (LGPD e LAI). Vale at&#233; o pr&#243;ximo login. Documentos sigilosos continuam pedindo confirma&#231;&#227;o.</p>
   <button type="submit">Conectar</button>
   <p class="help">Suas credenciais s&#227;o criptografadas (AES-256-GCM) dentro do token de acesso. O servidor n&#227;o as grava em disco nem em banco.</p>
   <p class="help"><a href="https://github.com/SEI-Pro/mcp-seipro/blob/main/PRIVACY.md" target="_blank" rel="noopener noreferrer">Pol&#237;tica de Privacidade</a></p>
@@ -619,6 +634,7 @@ def _render_login(session: str, pending: dict, erro: str = "", valores: dict | N
         "sei_url": _e(valores.get("sei_url", "")),
         "sei_usuario": _e(valores.get("sei_usuario", "")),
         "sei_orgao": _e(valores.get("sei_orgao", "0")),
+        "anuencia_marcada": " checked" if valores.get("anuencia_restritos") else "",
     }), status)
 
 
@@ -764,24 +780,28 @@ async def login_submit(request: Request):
         "sei_verify_ssl": verify_ssl,
     }
 
+    anuencia = form.get("anuencia_restritos") == "true"
+    # O que volta ao formulário se o login falhar (a senha não volta).
+    digitado = {**sei_creds, "anuencia_restritos": anuencia}
+
     # Endereço que com certeza não é a API do wssei: recusa ANTES de a senha
     # sair daqui. Correção inequívoca (tirar /autenticar...) volta no campo.
     formato = erro_formato_url_wssei(sei_creds["sei_url"])
     if formato:
         msg, sugerida = formato
-        valores = {**sei_creds, "sei_url": sugerida} if sugerida else sei_creds
+        valores = {**digitado, "sei_url": sugerida} if sugerida else digitado
         return _render_login(session_id, pending, msg, valores, status=400)
 
     erro = await validar_url_sei(sei_creds["sei_url"])
     if erro:
         # Mantém a sessão pendente: o usuário corrige a URL e reenvia.
-        return _render_login(session_id, pending, erro, sei_creds, status=400)
+        return _render_login(session_id, pending, erro, digitado, status=400)
 
     # Um POST por vez por sessão pendente: duplo clique não vira dois logins.
     if pending.get("conferindo"):
         return _render_login(session_id, pending,
                              "A senha ainda está sendo conferida com o SEI. Aguarde.",
-                             sei_creds, status=409)
+                             digitado, status=409)
     pending["conferindo"] = True
     try:
         falha = await _conferir_senha(sei_creds)
@@ -790,7 +810,7 @@ async def login_submit(request: Request):
     if falha:
         # Mantém o pending (pode corrigir e reenviar). A senha nunca volta ao
         # formulário: _render_login não tem campo para ela.
-        valores = sei_creds if not falha.sei_url else {**sei_creds, "sei_url": falha.sei_url}
+        valores = digitado if not falha.sei_url else {**digitado, "sei_url": falha.sei_url}
         return _render_login(session_id, pending, falha.mensagem, valores, status=falha.status)
 
     _auth_codes.pop(f"pending:{session_id}", None)
@@ -799,6 +819,7 @@ async def login_submit(request: Request):
         "client_id": pending["client_id"],
         "params": params,
         "sei_creds": sei_creds,
+        "anuencia_restritos": anuencia,
         "expires_at": time.time() + 600,
     }
 
@@ -812,6 +833,8 @@ async def login_submit(request: Request):
         "redirect_uri": _e(redirect_uri),
         "destino": _e(urlparse(str(redirect_uri)).netloc),
         "usuario": _e(sei_creds["sei_usuario"]),
+        "restritos": ("leitura autorizada nesta conexão" if anuencia
+                      else "confirmação pedida a cada documento"),
     }))
 
 
@@ -851,6 +874,7 @@ _SUCCESS_HTML = """<!DOCTYPE html>
   <div class="check">&#10003;</div>
   <h1>SEI Pro configurado!</h1>
   <p>Login de <span class="user">{usuario}</span> conferido com o SEI.</p>
+  <p>Documentos restritos: {restritos}.</p>
   <ul class="steps">
     <li data-n="1">Clique em <strong>Continuar</strong> para voltar a <strong>{destino}</strong></li>
     <li data-n="2">A sess&#227;o com o SEI &#233; aberta na sua primeira pergunta e reaproveitada nas seguintes</li>
@@ -882,3 +906,12 @@ def get_sessao_from_token(token: str) -> tuple[str, dict] | None:
     sid = payload.get("sid")
     chave = sid if sid else "tok:" + hashlib.sha256(token.encode()).hexdigest()
     return chave, payload["sei"]
+
+
+def get_anuencia_from_token(token: str) -> bool:
+    """O usuário marcou, no login desta sessão, a anuência para restritos?
+
+    Token sem o campo (emitido antes de a caixa existir) = não.
+    """
+    payload = _abrir_token(token)
+    return bool(payload) and payload.get("anuencia_restritos") is True

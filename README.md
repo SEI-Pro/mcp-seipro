@@ -413,20 +413,23 @@ Como conteúdo restrito pode trafegar para um provedor LLM (que talvez logue, re
 - `sei_ler_documento` — markdown/texto/HTML do documento
 - `sei_baixar_anexo` — base64 do arquivo
 
-**Comportamento padrão (mais seguro):** se o documento tem `nivelAcesso` 1 ou 2 e a chamada **não** trouxe `confirmar_acesso_restrito=true`, o MCP responde com um JSON estruturado em pt-BR (`consentimento_necessario=true`, lista de `riscos[]` cobrindo LGPD/LAI/treinamento de modelos/sigilo funcional, e `como_liberar`). **O conteúdo bruto não é entregue.**
+**Comportamento padrão (mais seguro):** se o documento tem `nivelAcesso` 1 ou 2, não há autorização prévia e a chamada **não** trouxe `confirmar_acesso_restrito=true`, o MCP responde com um JSON estruturado em pt-BR (`consentimento_necessario=true`, lista de `riscos[]` cobrindo LGPD/LAI/treinamento de modelos/sigilo funcional, e `como_liberar`). **O conteúdo bruto não é entregue.**
 
-Existem duas formas de liberar:
+Existem três formas de liberar:
 
 | Forma | Escopo | Quando usar |
 |-------|--------|-------------|
+| Caixa de anuência na tela de login | Sessão do usuário, **só restritos** | O usuário do servidor remoto autoriza uma vez e não é mais perguntado |
 | `confirmar_acesso_restrito=true` na chamada | Per-call | Decisão pontual do usuário ao usar o LLM |
-| `SEI_PERMITIR_RESTRITOS=true` (env var) | Servidor inteiro | Operador do MCP libera previamente |
+| `SEI_PERMITIR_RESTRITOS=true` (env var) | Servidor inteiro, restritos e sigilosos | Instalação local (na extensão: "Ler documentos restritos e sigilosos sem confirmar"). Não use em servidor com vários usuários |
 
-Em ambos os casos, o conteúdo entregue vem com um **disclaimer prefixado** lembrando o nível de acesso, a hipótese legal e os riscos.
+A anuência do login vem desmarcada, vai criptografada no token OAuth e dura até o próximo login com senha (no máximo 30 dias). Quem já estava conectado precisa reconectar para dá-la; para revogar, reconecte com a caixa desmarcada. Nenhuma tool a concede: o modelo não consegue se autorizar.
+
+Na liberação por chamada, o conteúdo vem com um **disclaimer prefixado** com o nível de acesso, a hipótese legal e os riscos. Com autorização prévia (login ou variável), o aviso é uma linha com o nível e a hipótese legal.
 
 As demais tools (`sei_consultar_processo`, `sei_consultar_documento_externo`, etc.) **não bloqueiam metadados** — apenas anexam um campo `_aviso_acesso` quando detectam restrição, para o LLM repassar a informação ao usuário.
 
-> O gate trata restrito e sigiloso de forma idêntica. Sigiloso já tem proteção adicional do SEI (credenciamento). Se quiser regras diferentes, abra um issue.
+> Sigiloso fica fora da anuência do login: pede confirmação a cada leitura, além do credenciamento exigido pelo SEI. O nível considerado é o do próprio documento.
 
 ### Por que não há um modal nativo de autorização?
 
